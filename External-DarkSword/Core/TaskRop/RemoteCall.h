@@ -121,7 +121,7 @@ int disable_excguard_kill(uint64_t task);
 - (BOOL)remote_write:(uint64_t)dst string:(const char *)str;
 - (instancetype)initWithProcess:(NSString *)process
              useMigFilterBypass:(BOOL)useMigFilterBypass;
-- (nullable instancetype)initKernelOnlyWithProcess:(NSString *)process;
+- (instancetype)initKernelOnlyWithProcess:(NSString *)process;
 - (RemotePointer *)objectAtIndexedSubscript:(uint64_t)address;
 
 @end

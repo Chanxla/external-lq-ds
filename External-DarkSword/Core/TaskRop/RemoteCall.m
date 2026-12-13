@@ -2039,7 +2039,7 @@ replace_entry:
     return self;
 }
 
-- (nullable instancetype)initKernelOnlyWithProcess:(NSString *)process {
+- (instancetype)initKernelOnlyWithProcess:(NSString *)process {
     self = [super init];
     if (!self) {
         return nil;
