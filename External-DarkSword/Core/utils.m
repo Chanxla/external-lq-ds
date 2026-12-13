@@ -1014,8 +1014,7 @@ uint32_t task_all_image_info_addr_offset(void) {
         return 0;
     }
 
-    static const uint32_t kScanStart = 0x100;
-    static const uint32_t kScanSize = 0x700;
+    enum { kScanStart = 0x100, kScanSize = 0x700 };
     uint8_t buf[kScanSize];
     memset(buf, 0, sizeof(buf));
     ds_kreadbuf(self_task + kScanStart, buf, kScanSize);
