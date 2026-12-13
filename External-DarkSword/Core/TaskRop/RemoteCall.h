@@ -55,8 +55,14 @@ typedef struct {
     uint32_t __flags;
 } arm_thread_state64_internal;
 
+#ifdef __cplusplus
+extern "C" {
+#endif
 mach_port_t create_exception_port(void);
 int disable_excguard_kill(uint64_t task);
+#ifdef __cplusplus
+}
+#endif
 
 @class RemotePointer;
 @interface RemoteCall : NSObject {
