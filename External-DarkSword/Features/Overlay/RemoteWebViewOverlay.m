@@ -320,7 +320,7 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
     }
 
     [self setView:field boolValue:YES selector:"setSecureTextEntry:"];
-    [self setView:field boolValue:NO selector:"setEnabled:"];
+    [self setView:field boolValue:interactive selector:"setEnabled:"];
     [self setView:field boolValue:interactive selector:"setUserInteractionEnabled:"];
     [self setView:field boolValue:hidden selector:"setHidden:"];
     [self makeWebViewTransparent:field];
@@ -742,6 +742,9 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
             [self setView:self.menuShieldField
                 boolValue:!visible
                  selector:"setHidden:"];
+            [self setView:self.menuShieldField
+                boolValue:visible
+                 selector:"setEnabled:"];
             [self setView:self.menuShieldField
                 boolValue:visible
                  selector:"setUserInteractionEnabled:"];
