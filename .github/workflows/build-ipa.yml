@@ -1,0 +1,53 @@
+name: Build External-DarkSword IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select latest Xcode
+        run: |
+          XCODE_APP=$(ls -d /Applications/Xcode_*.app /Applications/Xcode.app 2>/dev/null | sort -V | tail -n 1)
+          echo "Selected Xcode: $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Install Theos dependencies (ldid, dpkg)
+        run: |
+          brew install ldid dpkg
+
+      - name: Install Theos and link iPhoneOS SDK
+        run: |
+          git clone --recursive --depth 1 https://github.com/theos/theos.git "$HOME/theos"
+          SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          SDK_VER=$(xcrun --sdk iphoneos --show-sdk-version)
+          mkdir -p "$HOME/theos/sdks"
+          ln -s "$SDK_PATH" "$HOME/theos/sdks/iPhoneOS${SDK_VER}.sdk"
+          ls -la "$HOME/theos/sdks"
+
+      - name: Build External-DarkSword.ipa via Theos
+        env:
+          THEOS: ${{ runner.home }}/theos
+        run: |
+          export THEOS="$HOME/theos"
+          export PATH="/opt/homebrew/bin:$THEOS/bin:$PATH"
+          cd External-DarkSword
+          make clean
+          make THEOS="$THEOS" TARGET="iphone:clang:latest:16.0" FINALPACKAGE=1 -j$(sysctl -n hw.ncpu) package
+          ls -lh packages/External-DarkSword.ipa
+
+      - name: Upload External-DarkSword.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: External-DarkSword-ipa
+          path: External-DarkSword/packages/External-DarkSword.ipa
+          if-no-files-found: error
