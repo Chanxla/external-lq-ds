@@ -49,7 +49,19 @@ void vmmapiterateentries(uint64_t vmmaptptr, void (^itblock)(uint64_t start, uin
     uint64_t entry = vmmapheadergetfirstentry(header);
     uint64_t nentries = vmmapheadergetnentries(header);
 
-    while (entry != 0 && nentries > 0) {
+    static bool logged_iter_err = false;
+    while (entry != 0 && entry != header && nentries > 0) {
+        if (!ds_isvalid(entry)) {
+            if (!logged_iter_err) {
+                logged_iter_err = true;
+                char msg[192];
+                snprintf(msg, sizeof(msg),
+                         "[vm] invalid entry=0x%llx map=0x%llx hdr=0x%llx n=%llu",
+                         entry, vmmaptptr, header, nentries);
+                ds_log_msg(msg);
+            }
+            break;
+        }
         uint64_t start = 0, end = 0;
         vmentrygetrange(entry, &start, &end);
 

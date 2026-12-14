@@ -6,11 +6,13 @@
 //
 
 import SwiftUI
+import UIKit
 
 struct LogScreen: View {
     @ObservedObject var manager: DarkSwordManager
     let palette: AppPalette
     let language: AppLanguage
+    @State private var copied = false
 
     var body: some View {
         ScrollView {
@@ -36,7 +38,24 @@ struct LogScreen: View {
                 .background(palette.background)
         }
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    UIPasteboard.general.string = manager.logText
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        copied = false
+                    }
+                } label: {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                }
+                .disabled(manager.logText.isEmpty)
+
+                if !manager.logText.isEmpty {
+                    ShareLink(item: manager.logText) {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                }
+
                 Button(action: manager.clearLog) {
                     Image(systemName: "trash")
                 }

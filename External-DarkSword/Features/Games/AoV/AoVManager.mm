@@ -773,6 +773,16 @@ static constexpr int kMaxHackMapWorldActors = 128;
 - (uint64_t)getUnityFrameworkBaseAddress {
     uint64_t all_image_info_addr =
         task_get_all_image_info_addr(self.remoteCall.taskAddr);
+    static bool logged_base_diag = false;
+    if (!logged_base_diag) {
+        logged_base_diag = true;
+        char msg[192];
+        snprintf(msg, sizeof(msg),
+                 "[AoV] task=0x%llx vmMap=0x%llx all_image=0x%llx",
+                 self.remoteCall.taskAddr, self.remoteCall.vmMap,
+                 all_image_info_addr);
+        ds_log_msg(msg);
+    }
 
     if (!validOffsetPtr(all_image_info_addr) && !self.remoteCall.isKernelOnly) {
         uint64_t task_info_addr = (uint64_t)dlsym(RTLD_DEFAULT, "task_info");
