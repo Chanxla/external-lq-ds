@@ -11,6 +11,7 @@
 #import "offsets.h"
 #import "darksword.h"
 #import "utils.h"
+#import "xpaci.h"
 
 #define VM_PAGE_PACKED_PTR_BITS                         31
 #define VM_PAGE_PACKED_PTR_SHIFT                        6
@@ -171,48 +172,66 @@ static uint64_t vm_resolve_min_kernel_address(uint64_t entryaddr,
     return VM_MIN_KERNEL_ADDRESS;
 }
 
-struct vmobj vmgetptr(uint64_t map, uint64_t address) {
+static struct vmobj vmgetptr_depth(uint64_t map, uint64_t address, int depth) {
     struct vmobj result = {0};
- 
+    if (depth > 4 || !ds_isvalid(map)) {
+        return result;
+    }
+
     uint64_t entryaddr = vmmapfindentry(map, address);
     if (!entryaddr) {
         printf("(vm) vmmapfindentry failed\n");
         return result;
     }
- 
+
     struct vmmapentry entry = {0};
     ds_kreadbuf(entryaddr, &entry, sizeof(struct vmmapentry));
 
+    if (entry.is_sub_map) {
+        uint64_t submap = xpaci(entry.vme_object_value & ~3ULL);
+        uint64_t subaddr =
+            (address - entry.links.start) + VME_OFFSET(entry.vme_offset);
+        static bool logged_submap = false;
+        if (!logged_submap) {
+            logged_submap = true;
+            char msg[192];
+            snprintf(msg, sizeof(msg),
+                     "[vm] submap=0x%llx subaddr=0x%llx depth=%d",
+                     submap, subaddr, depth);
+            ds_log_msg(msg);
+        }
+        struct vmobj sub = vmgetptr_depth(submap, subaddr, depth + 1);
+        sub.vmAddress = address;
+        return sub;
+    }
+
     uint32_t vmeobject = entry.vme_object_or_delta;
     uint64_t minKernelAddr = vm_resolve_min_kernel_address(entryaddr, &entry);
- 
+
     struct vmpackingparams params = {0};
     params.vmpp_base  = minKernelAddr;
     params.vmpp_bits  = VM_PAGE_PACKED_PTR_BITS;
     params.vmpp_shift = VM_PAGE_PACKED_PTR_SHIFT;
     params.vmpp_base_relative = VM_PACKING_IS_BASE_RELATIVE(&params) ? 1 : 0;
- 
+
     uint64_t vmeobj = vmunpackptr((uint64_t)vmeobject, &params);
+    if (!ds_isvalid(vmeobj)) {
+        return result;
+    }
     uint64_t vmeoffraw = entry.vme_offset;
     uint64_t objoffs = VME_OFFSET(vmeoffraw);
     uint64_t entryoffs = address - entry.links.start + objoffs;
- 
-    static bool logged_vmget = false;
-    if (!logged_vmget) {
-        logged_vmget = true;
-        char msg[220];
-        snprintf(msg, sizeof(msg),
-                 "[vm] vmgetptr map=0x%llx addr=0x%llx entry=0x%llx minK=0x%llx packed=0x%x obj=0x%llx",
-                 map, address, entryaddr, minKernelAddr, vmeobject, vmeobj);
-        ds_log_msg(msg);
-    }
 
     result.vmAddress    = address;
     result.address      = vmeobj;
     result.objectOffset = objoffs;
     result.entryOffset  = entryoffs;
- 
+
     return result;
+}
+
+struct vmobj vmgetptr(uint64_t map, uint64_t address) {
+    return vmgetptr_depth(map, address, 0);
 }
 
 struct vmshmem vmcreateshmemwithobj(struct vmobj *object) {
