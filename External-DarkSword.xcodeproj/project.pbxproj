@@ -374,7 +374,7 @@
 					"-lxpf",
 					"-lgrabkernel2",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = "com.sysdiag.monitor";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.sysdiag.appfa9ed44a";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SUPPORTED_PLATFORMS = "iphonesimulator iphoneos";
@@ -462,7 +462,7 @@
 					"-lxpf",
 					"-lgrabkernel2",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = "com.sysdiag.monitor";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.sysdiag.appfa9ed44a";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SUPPORTED_PLATFORMS = "iphonesimulator iphoneos";
