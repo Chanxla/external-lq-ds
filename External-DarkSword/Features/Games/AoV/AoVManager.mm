@@ -84,6 +84,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, assign) NSTimeInterval nextCameraScanTime;
 @property(nonatomic, assign) NSInteger cameraScanAttempts;
 @property(nonatomic, assign) BOOL hadActorManagerLastFrame;
+@property(nonatomic, assign) BOOL loggedNativeCamOff;
+@property(nonatomic, assign) BOOL loggedFirstDraw;
+@property(nonatomic, assign) NSTimeInterval nextFrameDiagTime;
 @property(nonatomic, strong, nullable) RemoteWebViewOverlay *remoteWebViewOverlay;
 
 - (void)notifyCameraHeightChangedWithRemoteCall:(RemoteCall *)remoteCall
@@ -523,20 +526,35 @@ static uintptr_t TestCameraCandidateInstance(RemoteCall *remoteCall,
                  (unsigned long long)cap);
         ds_log_msg(amsg);
 
-        uintptr_t nb168 = ReadSingletonInstance(
-            remoteCall, self.unityFrameworkBase, 0xD10C168ULL);
-        uintptr_t nb178 = ReadSingletonInstance(
-            remoteCall, self.unityFrameworkBase, 0xD10C178ULL);
-        uintptr_t nb220 = ReadSingletonInstance(
-            remoteCall, self.unityFrameworkBase, 0xD10C220ULL);
-        char nmsg[160];
+        uintptr_t tiCamCls = 0;
+        uintptr_t tiCam = ReadSingletonFromTypeInfo(
+            remoteCall, self.unityFrameworkBase, kCameraSystem_TypeInfo,
+            nullptr, &tiCamCls);
+        uintptr_t hiCam = ReadSingletonInstance(
+            remoteCall, self.unityFrameworkBase, kCameraSystem_HasInstance);
+        uintptr_t evCam = ReadSingletonInstance(
+            remoteCall, self.unityFrameworkBase, kCameraSystem_OnEnterView_MI);
+        uintptr_t mobaStaticCam =
+            ReadMobaCurrentCamera(remoteCall, self.unityFrameworkBase);
+        float testVp[16] = {};
+        bool vpStaticOk =
+            mobaStaticCam != 0 &&
+            ReadCameraVPMatrix(remoteCall, mobaStaticCam, testVp);
+        char nmsg[200];
         snprintf(nmsg, sizeof(nmsg),
-                 "[AoV] nb: 168=0x%llx 178=0x%llx 220=0x%llx btl=0x%llx "
-                 "kyr=0x%llx",
-                 (unsigned long long)nb168, (unsigned long long)nb178,
-                 (unsigned long long)nb220, (unsigned long long)btl,
-                 (unsigned long long)kyr);
+                 "[AoV] camDiag: ti=0x%llx(cls=0x%llx) hi=0x%llx ev=0x%llx "
+                 "mobaStatic=0x%llx vp=%d btl=0x%llx",
+                 (unsigned long long)tiCam, (unsigned long long)tiCamCls,
+                 (unsigned long long)hiCam, (unsigned long long)evCam,
+                 (unsigned long long)mobaStaticCam, vpStaticOk ? 1 : 0,
+                 (unsigned long long)btl);
         ds_log_msg(nmsg);
+        if (tiCam != 0)
+            return tiCam;
+        if (hiCam != 0)
+            return hiCam;
+        if (evCam != 0)
+            return evCam;
     }
 
     uint64_t band1Start = self.unityFrameworkBase + 0xD108000ULL;
@@ -607,6 +625,9 @@ static uintptr_t TestCameraCandidateInstance(RemoteCall *remoteCall,
         self.cameraScanAttempts = 0;
         self.loggedIl2CppProbe = NO;
         self.hadActorManagerLastFrame = NO;
+        self.loggedNativeCamOff = NO;
+        self.loggedFirstDraw = NO;
+        self.nextFrameDiagTime = 0.0;
         self.entitySnapshots = @[];
         self.viewProjectionData = [NSData data];
         self.hasValidFrame = NO;
@@ -966,8 +987,14 @@ static uintptr_t TestCameraCandidateInstance(RemoteCall *remoteCall,
 
     uintptr_t cameraSystem = [self fetchCameraSystem:remoteCall
                                              canScan:hasActorNow];
+    uintptr_t staticCamera =
+        (!checkValidPointer64bits(cameraSystem) && hasActorNow)
+            ? ReadMobaCurrentCamera(remoteCall, self.unityFrameworkBase)
+            : 0;
 
-    if (!checkValidPointer64bits(cameraSystem) || !hasActorNow) {
+    if ((!checkValidPointer64bits(cameraSystem) &&
+         !checkValidPointer64bits(staticCamera)) ||
+        !hasActorNow) {
         BOOL wasValid = NO;
         @synchronized(self) {
             wasValid = self.hasValidFrame;
@@ -987,38 +1014,21 @@ static uintptr_t TestCameraCandidateInstance(RemoteCall *remoteCall,
                 MonoSingleton_KyriosFramework(remoteCall, self.unityFrameworkBase);
             char msg[160];
             snprintf(msg, sizeof(msg),
-                     "[AoV] probe: btl=0x%llx cam=0x%llx kyr=0x%llx act=0x%llx",
+                     "[AoV] probe: btl=0x%llx cam=0x%llx sCam=0x%llx kyr=0x%llx "
+                     "act=0x%llx",
                      (unsigned long long)battleSys,
                      (unsigned long long)cameraSystem,
+                     (unsigned long long)staticCamera,
                      (unsigned long long)kyrios,
                      (unsigned long long)actorManager);
             ds_log_msg(msg);
-            if (cameraSystem == 0) {
-                uintptr_t mi = ReadMemorySafe<uintptr_t>(
-                    remoteCall, self.unityFrameworkBase + kCameraSystem);
-                uintptr_t cls =
-                    validOffsetPtr(mi)
-                        ? ReadMemorySafe<uintptr_t>(remoteCall,
-                                                    mi + kMethodInfo_Klass)
-                        : 0;
-                uintptr_t sf =
-                    validOffsetPtr(cls)
-                        ? ReadMemorySafe<uintptr_t>(
-                              remoteCall, cls + kIl2CppClass_StaticFields)
-                        : 0;
-                char cmsg[144];
-                snprintf(cmsg, sizeof(cmsg),
-                         "[AoV] camChain: mi=0x%llx cls=0x%llx sf=0x%llx",
-                         (unsigned long long)mi, (unsigned long long)cls,
-                         (unsigned long long)sf);
-                ds_log_msg(cmsg);
-            }
         }
         return;
     }
 
     float viewProjection[16] = {};
-    if (!BuildMobaVPMatrix(remoteCall, cameraSystem, viewProjection)) {
+    if (!BuildMobaVPMatrix(remoteCall, cameraSystem, self.unityFrameworkBase,
+                           viewProjection)) {
         BOOL wasValid = NO;
         @synchronized(self) {
             wasValid = self.hasValidFrame;
@@ -1032,8 +1042,11 @@ static uintptr_t TestCameraCandidateInstance(RemoteCall *remoteCall,
         if (self.probeLogCount < 8 && now >= self.nextProbeLogTime) {
             self.nextProbeLogTime = now + 5.0;
             self.probeLogCount++;
-            uintptr_t mobaCam = ReadMemorySafe<uintptr_t>(
-                remoteCall, cameraSystem + kCameraSystem_MobaCamera);
+            uintptr_t mobaCam = checkValidPointer64bits(cameraSystem)
+                                    ? ReadMemorySafe<uintptr_t>(
+                                          remoteCall,
+                                          cameraSystem + kCameraSystem_MobaCamera)
+                                    : 0;
             uintptr_t reqs =
                 validOffsetPtr(mobaCam)
                     ? ReadMemorySafe<uintptr_t>(
@@ -1044,19 +1057,45 @@ static uintptr_t TestCameraCandidateInstance(RemoteCall *remoteCall,
                     ? ReadMemorySafe<uintptr_t>(
                           remoteCall, reqs + kMobaRequirement_Camera)
                     : 0;
-            uintptr_t mainCam = ReadMemorySafe<uintptr_t>(
-                remoteCall, cameraSystem + kCameraSystem_MainCamera);
-            char msg[192];
+            uintptr_t mainCam = checkValidPointer64bits(cameraSystem)
+                                    ? ReadMemorySafe<uintptr_t>(
+                                          remoteCall,
+                                          cameraSystem + kCameraSystem_MainCamera)
+                                    : 0;
+            uintptr_t anyCam = checkValidPointer64bits(camObj)
+                                   ? camObj
+                                   : (checkValidPointer64bits(mainCam)
+                                          ? mainCam
+                                          : staticCamera);
+            uintptr_t natCam =
+                checkValidPointer64bits(anyCam)
+                    ? ReadMemorySafe<uintptr_t>(
+                          remoteCall, anyCam + kUnityObject_CachedPtr)
+                    : 0;
+            char msg[224];
             snprintf(msg, sizeof(msg),
                      "[AoV] probe: VP=0 cam=0x%llx moba=0x%llx cObj=0x%llx "
-                     "mainC=0x%llx act=0x%llx",
+                     "mainC=0x%llx sCam=0x%llx nat=0x%llx",
                      (unsigned long long)cameraSystem,
                      (unsigned long long)mobaCam, (unsigned long long)camObj,
                      (unsigned long long)mainCam,
-                     (unsigned long long)actorManager);
+                     (unsigned long long)staticCamera,
+                     (unsigned long long)natCam);
             ds_log_msg(msg);
         }
         return;
+    }
+
+    if (!self.loggedNativeCamOff && gDiscoveredNativeViewOff != UINT64_MAX &&
+        gDiscoveredNativeProjOff != UINT64_MAX) {
+        self.loggedNativeCamOff = YES;
+        char omsg[128];
+        snprintf(omsg, sizeof(omsg),
+                 "[AoV] natCamOff: view=0x%llx proj=0x%llx clip=0x%llx",
+                 (unsigned long long)gDiscoveredNativeViewOff,
+                 (unsigned long long)gDiscoveredNativeProjOff,
+                 (unsigned long long)gDiscoveredNativeClipOff);
+        ds_log_msg(omsg);
     }
 
     uintptr_t logicManager =
@@ -1094,6 +1133,10 @@ static uintptr_t TestCameraCandidateInstance(RemoteCall *remoteCall,
         [NSMutableArray arrayWithCapacity:(NSUInteger)std::max(loopCount, 0)];
     AoVHeroNameResolver *heroNameResolver =
         [AoVHeroNameResolver sharedResolver];
+    int enemyCount = 0;
+    int aliveCount = 0;
+    int hpOkCount = 0;
+    int onScrCount = 0;
     for (int i = 0; i < loopCount; ++i) {
         uintptr_t actor =
             ReadRemotePoolHandleObject(remoteCall, visualHeroes, i);
@@ -1111,6 +1154,7 @@ static uintptr_t TestCameraCandidateInstance(RemoteCall *remoteCall,
         int camp = ReadMemorySafe<int>(remoteCall, actor + kActorLinker_Camp);
         if (isHost || (hostCamp != 0 && camp == hostCamp))
             continue;
+        enemyCount++;
 
         uintptr_t actorControl = ReadMemorySafe<uintptr_t>(
             remoteCall, actor + kActorLinker_ActorControl);
@@ -1127,6 +1171,7 @@ static uintptr_t TestCameraCandidateInstance(RemoteCall *remoteCall,
         }
         if (dead)
             continue;
+        aliveCount++;
 
         int health = 0;
         int maxHealth = 0;
@@ -1148,6 +1193,7 @@ static uintptr_t TestCameraCandidateInstance(RemoteCall *remoteCall,
         }
         if (health <= 0)
             continue;
+        hpOkCount++;
         if (maxHealth < health)
             maxHealth = health;
 
@@ -1191,6 +1237,8 @@ static uintptr_t TestCameraCandidateInstance(RemoteCall *remoteCall,
         entity.screenX = screenX;
         entity.screenY = screenY;
         entity.onScreen = IsScreenPointInside(screenX, screenY, sw, sh);
+        if (entity.onScreen)
+            onScrCount++;
 
         static const float kActorHeightWorld = 2.0f;
         static const float kFootPaddingWorld = 0.08f;
@@ -1231,6 +1279,32 @@ static uintptr_t TestCameraCandidateInstance(RemoteCall *remoteCall,
         }
 
         [entities addObject:entity];
+    }
+
+    if (!self.loggedFirstDraw && entities.count > 0) {
+        self.loggedFirstDraw = YES;
+        AoVEntitySnapshot *e0 = entities.firstObject;
+        char dmsg[180];
+        snprintf(dmsg, sizeof(dmsg),
+                 "[AoV] firstDraw: cnt=%lu onScr=%d name=%s hp=%ld sx=%.1f "
+                 "sy=%.1f box=(%.1f,%.1f,%.1f,%.1f)",
+                 (unsigned long)entities.count, onScrCount,
+                 e0.name.UTF8String ?: "", (long)e0.health,
+                 (double)e0.screenX, (double)e0.screenY, (double)e0.boxX,
+                 (double)e0.boxY, (double)e0.boxW, (double)e0.boxH);
+        ds_log_msg(dmsg);
+    } else if (entities.count == 0 && visualCount > 0) {
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        if (now >= self.nextFrameDiagTime) {
+            self.nextFrameDiagTime = now + 5.0;
+            char fmsg[160];
+            snprintf(fmsg, sizeof(fmsg),
+                     "[AoV] frameDiag: vis=%d log=%d camp=%d enemy=%d "
+                     "alive=%d hpOk=%d",
+                     visualCount, logicCount, hostCamp, enemyCount, aliveCount,
+                     hpOkCount);
+            ds_log_msg(fmsg);
+        }
     }
 
     @synchronized(self) {

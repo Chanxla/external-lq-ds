@@ -31,8 +31,13 @@ inline constexpr uint64_t kCRoleInfoManager = 0xD111F68;
 inline constexpr uint64_t kCRoleInfoManager_Fallback = 0xD111F58;
 inline constexpr uint64_t kCLadderSystem = 0xD111A58;
 inline constexpr uint64_t kCLadderSystem_Fallback = 0xD111A40;
-inline constexpr uint64_t kCameraSystem = 0xD10C170;  // MonoSingleton
-inline constexpr uint64_t kCameraSystem_Fallback = 0xD10C160;
+inline constexpr uint64_t kCameraSystem = 0xD10C170; // MonoSingleton.get_instance
+inline constexpr uint64_t kCameraSystem_Fallback = 0xD10C160; // MonoSingleton.GetInstance
+inline constexpr uint64_t kCameraSystem_HasInstance = 0xD10C168; // MonoSingleton.HasInstance
+inline constexpr uint64_t kCameraSystem_Ctor = 0xD10C150;
+inline constexpr uint64_t kCameraSystem_DestroyInstance = 0xD10C158;
+inline constexpr uint64_t kCameraSystem_OnEnterView_MI = 0xD129908;
+inline constexpr uint64_t kCameraSystem_OnCameraHeightChanged_MI = 0xD129900;
 inline constexpr uint64_t kGameFramework = 0xD10C220; // MonoSingleton
 inline constexpr uint64_t kGameFramework_Fallback = 0xD10C208;
 inline constexpr uint64_t kLLogicCore = 0xD1129D0;
@@ -40,8 +45,16 @@ inline constexpr uint64_t kLLogicCore_Fallback = 0xD1129C0;
 inline constexpr uint64_t kAdrKyriosFramework = 0xD10C2C0; // MonoSingleton
 inline constexpr uint64_t kAdrKyriosFramework_Fallback = 0xD10C2A8;
 
-// Il2Cpp layout
+// TypeInfo RVAs (ScriptMetadata in dump lqscript.json)
+inline constexpr uint64_t kCBattleSystem_TypeInfo = 0xD0B2488;
+inline constexpr uint64_t kCameraSystem_TypeInfo = 0xD0B9AD8;
+inline constexpr uint64_t kMobaCamera_TypeInfo = 0xD0C2A48;
+inline constexpr uint64_t kKyriosFramework_TypeInfo = 0xD0BF320;
+inline constexpr uint64_t kMobaCamera_StaticCurrentCamera = 0x00;
+
+// Il2Cpp layout (verified in dump lqil2cpp.h)
 inline constexpr uint64_t kMethodInfo_Klass = 0x20;
+inline constexpr uint64_t kIl2CppClass_Parent = 0x58;
 inline constexpr uint64_t kIl2CppClass_StaticFields = 0xB8;
 inline constexpr uint64_t kIl2CppClass_RgctxData = 0xC0;
 inline constexpr uint64_t kRgctx_ClosedClass = 0x10; // rgctx[2]
