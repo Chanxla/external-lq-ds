@@ -73,6 +73,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, assign) NSTimeInterval nextOverlayRetryTime;
 @property(nonatomic, assign) NSInteger overlayRetryCount;
 @property(nonatomic, assign) BOOL loggedBattleActive;
+@property(nonatomic, assign) NSTimeInterval nextProbeLogTime;
+@property(nonatomic, assign) NSInteger probeLogCount;
 @property(nonatomic, strong, nullable) RemoteWebViewOverlay *remoteWebViewOverlay;
 
 - (void)notifyCameraHeightChangedWithRemoteCall:(RemoteCall *)remoteCall
@@ -611,6 +613,23 @@ static constexpr int kMaxHackMapWorldActors = 128;
         if (wasValid) {
             [self clearOverlayTargets];
         }
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        if (self.probeLogCount < 8 && now >= self.nextProbeLogTime) {
+            self.nextProbeLogTime = now + 5.0;
+            self.probeLogCount++;
+            uintptr_t battleSys =
+                Singleton_CBattleSystem(remoteCall, self.unityFrameworkBase);
+            uintptr_t kyrios =
+                MonoSingleton_KyriosFramework(remoteCall, self.unityFrameworkBase);
+            char msg[160];
+            snprintf(msg, sizeof(msg),
+                     "[AoV] probe: btl=0x%llx cam=0x%llx kyr=0x%llx act=0x%llx",
+                     (unsigned long long)battleSys,
+                     (unsigned long long)cameraSystem,
+                     (unsigned long long)kyrios,
+                     (unsigned long long)actorManager);
+            ds_log_msg(msg);
+        }
         return;
     }
 
@@ -624,6 +643,17 @@ static constexpr int kMaxHackMapWorldActors = 128;
         }
         if (wasValid) {
             [self clearOverlayTargets];
+        }
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        if (self.probeLogCount < 8 && now >= self.nextProbeLogTime) {
+            self.nextProbeLogTime = now + 5.0;
+            self.probeLogCount++;
+            char msg[128];
+            snprintf(msg, sizeof(msg),
+                     "[AoV] probe: VPMatrix=0 cam=0x%llx act=0x%llx",
+                     (unsigned long long)cameraSystem,
+                     (unsigned long long)actorManager);
+            ds_log_msg(msg);
         }
         return;
     }
