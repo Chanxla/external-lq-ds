@@ -108,6 +108,36 @@ uint64_t VME_OFFSET(uint64_t vmeoffraw) {
     return vmeoffraw << 12;
 }
 
+static uint64_t vm_resolve_min_kernel_address(uint32_t sample_packed_obj) {
+    if (VM_MIN_KERNEL_ADDRESS != 0) {
+        return VM_MIN_KERNEL_ADDRESS;
+    }
+    if (sample_packed_obj != 0) {
+        static const uint64_t kCandidates[] = {
+            0xFFFFFFE000000000ULL,
+            0xFFFFFFDC00000000ULL,
+            0xFFFFFE0000000000ULL,
+        };
+        for (size_t i = 0; i < sizeof(kCandidates) / sizeof(kCandidates[0]); i++) {
+            uint64_t base = kCandidates[i];
+            uint64_t cand =
+                ((uint64_t)sample_packed_obj << VM_PAGE_PACKED_PTR_SHIFT) +
+                base;
+            if (!ds_isvalid(cand)) {
+                continue;
+            }
+            uint64_t vo_size = ds_kread64(cand + off_vm_object_vo_un1_vou_size);
+            uint32_t ref_count = ds_kread32(cand + off_vm_object_ref_count);
+            if (vo_size >= PAGE_SIZE && (vo_size & 0xFFF) == 0 &&
+                ref_count > 0 && ref_count < 0x100000) {
+                VM_MIN_KERNEL_ADDRESS = base;
+                return base;
+            }
+        }
+    }
+    return VM_MIN_KERNEL_ADDRESS;
+}
+
 struct vmobj vmgetptr(uint64_t map, uint64_t address) {
     struct vmobj result = {0};
  
@@ -119,14 +149,16 @@ struct vmobj vmgetptr(uint64_t map, uint64_t address) {
  
     struct vmmapentry entry = {0};
     ds_kreadbuf(entryaddr, &entry, sizeof(struct vmmapentry));
+
+    uint32_t vmeobject = entry.vme_object_or_delta;
+    uint64_t minKernelAddr = vm_resolve_min_kernel_address(vmeobject);
  
     struct vmpackingparams params = {0};
-    params.vmpp_base  = VM_MIN_KERNEL_ADDRESS;
+    params.vmpp_base  = minKernelAddr;
     params.vmpp_bits  = VM_PAGE_PACKED_PTR_BITS;
     params.vmpp_shift = VM_PAGE_PACKED_PTR_SHIFT;
     params.vmpp_base_relative = VM_PACKING_IS_BASE_RELATIVE(&params) ? 1 : 0;
  
-    uint32_t vmeobject = entry.vme_object_or_delta;
     uint64_t vmeobj = vmunpackptr((uint64_t)vmeobject, &params);
     uint64_t vmeoffraw = entry.vme_offset;
     uint64_t objoffs = VME_OFFSET(vmeoffraw);
