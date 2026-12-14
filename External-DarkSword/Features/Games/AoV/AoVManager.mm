@@ -23,6 +23,9 @@ extern "C" void ds_log_msg(const char *message);
 #include <cmath>
 #include <cstring>
 #include <dlfcn.h>
+#include <mach-o/loader.h>
+#include <unordered_set>
+#include <vector>
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -75,6 +78,12 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, assign) BOOL loggedBattleActive;
 @property(nonatomic, assign) NSTimeInterval nextProbeLogTime;
 @property(nonatomic, assign) NSInteger probeLogCount;
+@property(nonatomic, assign) BOOL loggedIl2CppProbe;
+@property(nonatomic, assign) uintptr_t cachedCameraStaticFields;
+@property(nonatomic, assign) uintptr_t cachedCameraClass;
+@property(nonatomic, assign) NSTimeInterval nextCameraScanTime;
+@property(nonatomic, assign) NSInteger cameraScanAttempts;
+@property(nonatomic, assign) BOOL hadActorManagerLastFrame;
 @property(nonatomic, strong, nullable) RemoteWebViewOverlay *remoteWebViewOverlay;
 
 - (void)notifyCameraHeightChangedWithRemoteCall:(RemoteCall *)remoteCall
@@ -227,11 +236,370 @@ static constexpr int kMaxHackMapWorldActors = 128;
     });
 }
 
+static bool ReadRemoteCString(RemoteCall *remoteCall, uint64_t addr, char *out,
+                              size_t outSize) {
+    if (!remoteCall || !out || outSize < 2 || !validOffsetPtr(addr)) {
+        if (out && outSize > 0)
+            out[0] = '\0';
+        return false;
+    }
+    memset(out, 0, outSize);
+    if (![remoteCall remoteRead:addr to:out size:(outSize - 1)]) {
+        out[0] = '\0';
+        return false;
+    }
+    out[outSize - 1] = '\0';
+    return out[0] >= 0x20 && out[0] <= 0x7E;
+}
+
+static uintptr_t VerifyCameraClassInstance(RemoteCall *remoteCall,
+                                           uintptr_t camCls,
+                                           uintptr_t *outStaticFields) {
+    if (!checkValidPointer64bits(camCls))
+        return 0;
+
+    static const uint64_t kParentOffsets[] = {0x58, 0x50, 0x60, 0};
+    for (uint64_t parOff : kParentOffsets) {
+        uintptr_t targetCls =
+            (parOff == 0) ? camCls
+                          : ReadMemorySafe<uintptr_t>(remoteCall, camCls + parOff);
+        if (!checkValidPointer64bits(targetCls))
+            continue;
+        uintptr_t sf = ReadMemorySafe<uintptr_t>(
+            remoteCall, targetCls + kIl2CppClass_StaticFields);
+        if (!checkValidPointer64bits(sf))
+            continue;
+        uintptr_t inst = ReadMemorySafe<uintptr_t>(remoteCall, sf);
+        if (!checkValidPointer64bits(inst))
+            continue;
+        uintptr_t instCls = ReadMemorySafe<uintptr_t>(remoteCall, inst);
+        if (instCls == camCls) {
+            if (outStaticFields)
+                *outStaticFields = sf;
+            return inst;
+        }
+    }
+    return 0;
+}
+
+static bool ReadUnityDataRange(RemoteCall *remoteCall, uint64_t base,
+                               uint64_t *outStart, uint64_t *outEnd) {
+    if (!remoteCall || !base)
+        return false;
+    uint8_t hdrBuf[8192] = {};
+    if (![remoteCall remoteRead:base to:hdrBuf size:sizeof(hdrBuf)])
+        return false;
+
+    const struct mach_header_64 *mh = (const struct mach_header_64 *)hdrBuf;
+    if (mh->magic != MH_MAGIC_64)
+        return false;
+
+    uint64_t textVmAddr = 0;
+    bool hasText = false;
+    uint64_t dataVmStart = UINT64_MAX;
+    uint64_t dataVmEnd = 0;
+
+    uint32_t offset = sizeof(struct mach_header_64);
+    for (uint32_t i = 0; i < mh->ncmds; i++) {
+        if (offset + sizeof(struct load_command) > sizeof(hdrBuf))
+            break;
+        const struct load_command *lc =
+            (const struct load_command *)(hdrBuf + offset);
+        if (lc->cmdsize < sizeof(struct load_command) ||
+            offset + lc->cmdsize > sizeof(hdrBuf)) {
+            break;
+        }
+        if (lc->cmd == LC_SEGMENT_64 &&
+            lc->cmdsize >= sizeof(struct segment_command_64)) {
+            const struct segment_command_64 *seg =
+                (const struct segment_command_64 *)(hdrBuf + offset);
+            if (strncmp(seg->segname, "__TEXT", 16) == 0) {
+                textVmAddr = seg->vmaddr;
+                hasText = true;
+            } else if (strncmp(seg->segname, "__DATA", 16) == 0 ||
+                       strncmp(seg->segname, "__DATA_DIRTY", 16) == 0) {
+                if (seg->vmsize > 0) {
+                    if (seg->vmaddr < dataVmStart)
+                        dataVmStart = seg->vmaddr;
+                    if (seg->vmaddr + seg->vmsize > dataVmEnd)
+                        dataVmEnd = seg->vmaddr + seg->vmsize;
+                }
+            }
+        }
+        offset += lc->cmdsize;
+    }
+
+    if (!hasText || dataVmEnd <= dataVmStart)
+        return false;
+
+    uint64_t slide = base - textVmAddr;
+    if (outStart)
+        *outStart = slide + dataVmStart;
+    if (outEnd)
+        *outEnd = slide + dataVmEnd;
+    return true;
+}
+
+- (uintptr_t)scanRangeForCameraSystem:(RemoteCall *)remoteCall
+                                start:(uint64_t)startAddr
+                                  end:(uint64_t)endAddr
+                           seenValues:(std::unordered_set<uint64_t> &)seenVals
+                          seenClasses:(std::unordered_set<uint64_t> &)seenClss {
+    const uint64_t kPageSize = 0x4000ULL;
+    const uint64_t kMinPtr = 0x100000000ULL;
+    const uint64_t kMaxPtr = 0x800000000ULL;
+
+    std::vector<uint64_t> pageBuf(kPageSize / sizeof(uint64_t));
+    uint64_t alignedStart = startAddr & ~(kPageSize - 1ULL);
+    uint64_t alignedEnd = (endAddr + kPageSize - 1ULL) & ~(kPageSize - 1ULL);
+
+    for (uint64_t page = alignedStart; page < alignedEnd; page += kPageSize) {
+        if (seenVals.size() > 32000)
+            break;
+        if (![remoteCall remoteRead:page to:pageBuf.data() size:kPageSize])
+            continue;
+
+        for (size_t idx = 0; idx < pageBuf.size(); idx++) {
+            uint64_t val = pageBuf[idx];
+            if ((val & 7ULL) != 0 || val < kMinPtr || val >= kMaxPtr)
+                continue;
+            if (!seenVals.insert(val).second)
+                continue;
+
+            uint64_t hdr[6] = {};
+            if (![remoteCall remoteRead:val to:hdr size:sizeof(hdr)])
+                continue;
+
+            // Case A: val is Il2CppClass*
+            uint64_t namePtr = hdr[2];
+            if (namePtr >= kMinPtr && namePtr < kMaxPtr &&
+                (hdr[0] & 7ULL) == 0 && hdr[0] >= kMinPtr &&
+                hdr[0] < kMaxPtr) {
+                char nameBuf[20] = {};
+                if (ReadRemoteCString(remoteCall, namePtr, nameBuf,
+                                      sizeof(nameBuf)) &&
+                    strcmp(nameBuf, "CameraSystem") == 0) {
+                    uintptr_t sf = 0;
+                    uintptr_t inst =
+                        VerifyCameraClassInstance(remoteCall, val, &sf);
+                    if (inst != 0) {
+                        self.cachedCameraStaticFields = sf;
+                        self.cachedCameraClass = val;
+                        char msg[160];
+                        snprintf(msg, sizeof(msg),
+                                 "[AoV] camResolve(cls): rva=0x%llx sf=0x%llx "
+                                 "inst=0x%llx",
+                                 (unsigned long long)((page + idx * 8ULL) -
+                                                      self.unityFrameworkBase),
+                                 (unsigned long long)sf,
+                                 (unsigned long long)inst);
+                        ds_log_msg(msg);
+                        return inst;
+                    }
+                }
+            }
+
+            // Case B: val is MethodInfo* (klass at +0x20)
+            uint64_t cls = hdr[4];
+            if (cls != val && (cls & 7ULL) == 0 && cls >= kMinPtr &&
+                cls < kMaxPtr && seenClss.insert(cls).second) {
+                uint64_t clsHdr[3] = {};
+                if (![remoteCall remoteRead:cls to:clsHdr size:sizeof(clsHdr)])
+                    continue;
+                uint64_t cNamePtr = clsHdr[2];
+                char cName[24] = {};
+                if (!ReadRemoteCString(remoteCall, cNamePtr, cName,
+                                       sizeof(cName)))
+                    continue;
+
+                if (strcmp(cName, "CameraSystem") == 0) {
+                    uintptr_t sf = 0;
+                    uintptr_t inst =
+                        VerifyCameraClassInstance(remoteCall, cls, &sf);
+                    if (inst != 0) {
+                        self.cachedCameraStaticFields = sf;
+                        self.cachedCameraClass = cls;
+                        char msg[160];
+                        snprintf(msg, sizeof(msg),
+                                 "[AoV] camResolve(mi): rva=0x%llx sf=0x%llx "
+                                 "inst=0x%llx",
+                                 (unsigned long long)((page + idx * 8ULL) -
+                                                      self.unityFrameworkBase),
+                                 (unsigned long long)sf,
+                                 (unsigned long long)inst);
+                        ds_log_msg(msg);
+                        return inst;
+                    }
+                } else if (strstr(cName, "Singleton") != NULL) {
+                    uintptr_t rgctx = ReadMemorySafe<uintptr_t>(
+                        remoteCall, cls + kIl2CppClass_RgctxData);
+                    uintptr_t closed =
+                        checkValidPointer64bits(rgctx)
+                            ? ReadMemorySafe<uintptr_t>(
+                                  remoteCall, rgctx + kRgctx_ClosedClass)
+                            : 0;
+                    uintptr_t candidates[2] = {closed, cls};
+                    for (uintptr_t cand : candidates) {
+                        if (!checkValidPointer64bits(cand))
+                            continue;
+                        uintptr_t sf = ReadMemorySafe<uintptr_t>(
+                            remoteCall, cand + kIl2CppClass_StaticFields);
+                        if (!checkValidPointer64bits(sf))
+                            continue;
+                        uintptr_t inst =
+                            ReadMemorySafe<uintptr_t>(remoteCall, sf);
+                        if (!checkValidPointer64bits(inst))
+                            continue;
+                        uintptr_t instCls =
+                            ReadMemorySafe<uintptr_t>(remoteCall, inst);
+                        if (!checkValidPointer64bits(instCls))
+                            continue;
+                        uintptr_t iNamePtr = ReadMemorySafe<uintptr_t>(
+                            remoteCall, instCls + 0x10);
+                        char iName[20] = {};
+                        if (ReadRemoteCString(remoteCall, iNamePtr, iName,
+                                              sizeof(iName)) &&
+                            strcmp(iName, "CameraSystem") == 0) {
+                            self.cachedCameraStaticFields = sf;
+                            self.cachedCameraClass = instCls;
+                            char msg[160];
+                            snprintf(
+                                msg, sizeof(msg),
+                                "[AoV] camResolve(sg): rva=0x%llx sf=0x%llx "
+                                "inst=0x%llx",
+                                (unsigned long long)((page + idx * 8ULL) -
+                                                     self.unityFrameworkBase),
+                                (unsigned long long)sf,
+                                (unsigned long long)inst);
+                            ds_log_msg(msg);
+                            return inst;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 - (uintptr_t)fetchCameraSystem:(RemoteCall *)remoteCall {
     if (!remoteCall || self.unityFrameworkBase == 0)
         return 0;
 
-    return MonoSingleton_CameraSystem(remoteCall, self.unityFrameworkBase);
+    if (self.cachedCameraStaticFields != 0) {
+        uintptr_t inst = ReadMemorySafe<uintptr_t>(
+            remoteCall, self.cachedCameraStaticFields);
+        if (checkValidPointer64bits(inst)) {
+            if (self.cachedCameraClass == 0 ||
+                ReadMemorySafe<uintptr_t>(remoteCall, inst) ==
+                    self.cachedCameraClass) {
+                return inst;
+            }
+        }
+        return 0;
+    }
+
+    uintptr_t direct =
+        MonoSingleton_CameraSystem(remoteCall, self.unityFrameworkBase);
+    if (checkValidPointer64bits(direct))
+        return direct;
+
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (self.cameraScanAttempts >= 8 || now < self.nextCameraScanTime)
+        return 0;
+
+    self.nextCameraScanTime = now + 3.0;
+    self.cameraScanAttempts++;
+
+    uint64_t dataStart = 0;
+    uint64_t dataEnd = 0;
+    bool hasData = ReadUnityDataRange(remoteCall, self.unityFrameworkBase,
+                                      &dataStart, &dataEnd);
+    if (!self.loggedIl2CppProbe) {
+        self.loggedIl2CppProbe = YES;
+        uintptr_t btl =
+            Singleton_CBattleSystem(remoteCall, self.unityFrameworkBase);
+        uintptr_t kyr =
+            MonoSingleton_KyriosFramework(remoteCall, self.unityFrameworkBase);
+        char btlName[28] = "?";
+        char kyrName[28] = "?";
+        char parName[28] = "?";
+        if (checkValidPointer64bits(btl)) {
+            uintptr_t bCls = ReadMemorySafe<uintptr_t>(remoteCall, btl);
+            uintptr_t bNamePtr =
+                checkValidPointer64bits(bCls)
+                    ? ReadMemorySafe<uintptr_t>(remoteCall, bCls + 0x10)
+                    : 0;
+            ReadRemoteCString(remoteCall, bNamePtr, btlName, sizeof(btlName));
+        }
+        if (checkValidPointer64bits(kyr)) {
+            uintptr_t kCls = ReadMemorySafe<uintptr_t>(remoteCall, kyr);
+            uintptr_t kNamePtr =
+                checkValidPointer64bits(kCls)
+                    ? ReadMemorySafe<uintptr_t>(remoteCall, kCls + 0x10)
+                    : 0;
+            ReadRemoteCString(remoteCall, kNamePtr, kyrName, sizeof(kyrName));
+            uintptr_t kPar =
+                checkValidPointer64bits(kCls)
+                    ? ReadMemorySafe<uintptr_t>(remoteCall, kCls + 0x58)
+                    : 0;
+            uintptr_t pNamePtr =
+                checkValidPointer64bits(kPar)
+                    ? ReadMemorySafe<uintptr_t>(remoteCall, kPar + 0x10)
+                    : 0;
+            ReadRemoteCString(remoteCall, pNamePtr, parName, sizeof(parName));
+        }
+        char msg[220];
+        snprintf(msg, sizeof(msg),
+                 "[AoV] il2cpp: btl='%s' kyr='%s' par='%s' data=0x%llx..0x%llx",
+                 btlName, kyrName, parName, (unsigned long long)dataStart,
+                 (unsigned long long)dataEnd);
+        ds_log_msg(msg);
+    }
+
+    uint64_t band1Start = self.unityFrameworkBase + 0xD0CC000ULL;
+    uint64_t band1End = self.unityFrameworkBase + 0xD14C000ULL;
+    uint64_t band2Start = self.unityFrameworkBase + 0xCF80000ULL;
+    uint64_t band2End = self.unityFrameworkBase + 0xD240000ULL;
+    if (hasData) {
+        if (band1End <= dataStart || band1Start >= dataEnd) {
+            band2Start = dataStart;
+            band2End = std::min(dataEnd, dataStart + 0x600000ULL);
+            band1Start = band2Start;
+            band1End = std::min(band2End, band2Start + 0x80000ULL);
+        } else {
+            band1Start = std::max(band1Start, dataStart);
+            band1End = std::min(band1End, dataEnd);
+            band2Start = std::max(band2Start, dataStart);
+            band2End = std::min(band2End, dataEnd);
+        }
+    }
+
+    std::unordered_set<uint64_t> seenVals;
+    std::unordered_set<uint64_t> seenClss;
+    uintptr_t found = [self scanRangeForCameraSystem:remoteCall
+                                               start:band1Start
+                                                 end:band1End
+                                          seenValues:seenVals
+                                         seenClasses:seenClss];
+    if (found != 0)
+        return found;
+
+    found = [self scanRangeForCameraSystem:remoteCall
+                                     start:band2Start
+                                       end:band2End
+                                seenValues:seenVals
+                               seenClasses:seenClss];
+    if (found == 0) {
+        char smsg[144];
+        snprintf(smsg, sizeof(smsg),
+                 "[AoV] camScan #%ld: vals=%zu clss=%zu b1=0x%llx..0x%llx",
+                 (long)self.cameraScanAttempts, seenVals.size(),
+                 seenClss.size(), (unsigned long long)band1Start,
+                 (unsigned long long)band2End);
+        ds_log_msg(smsg);
+    }
+    return found;
 }
 
 - (uintptr_t)fetchActorManager:(RemoteCall *)remoteCall {
@@ -255,6 +623,11 @@ static constexpr int kMaxHackMapWorldActors = 128;
         [self.hackMapMarkers removeAllObjects];
         self.cameraHeightApplyPending = NO;
         self.cameraHeightApplyCooldownFrames = 0;
+        self.cachedCameraStaticFields = 0;
+        self.cachedCameraClass = 0;
+        self.cameraScanAttempts = 0;
+        self.loggedIl2CppProbe = NO;
+        self.hadActorManagerLastFrame = NO;
         self.entitySnapshots = @[];
         self.viewProjectionData = [NSData data];
         self.hasValidFrame = NO;
@@ -599,13 +972,17 @@ static constexpr int kMaxHackMapWorldActors = 128;
 }
 
 - (void)updateSnapshot:(RemoteCall *)remoteCall {
-    uintptr_t cameraSystem =
-        MonoSingleton_CameraSystem(remoteCall, self.unityFrameworkBase);
     uintptr_t actorManager =
         GetActorManager(remoteCall, self.unityFrameworkBase);
+    BOOL hasActorNow = checkValidPointer64bits(actorManager);
+    if (hasActorNow && !self.hadActorManagerLastFrame) {
+        self.nextCameraScanTime = 0.0;
+    }
+    self.hadActorManagerLastFrame = hasActorNow;
 
-    if (!checkValidPointer64bits(cameraSystem) ||
-        !checkValidPointer64bits(actorManager)) {
+    uintptr_t cameraSystem = [self fetchCameraSystem:remoteCall];
+
+    if (!checkValidPointer64bits(cameraSystem) || !hasActorNow) {
         BOOL wasValid = NO;
         @synchronized(self) {
             wasValid = self.hasValidFrame;
@@ -670,10 +1047,27 @@ static constexpr int kMaxHackMapWorldActors = 128;
         if (self.probeLogCount < 8 && now >= self.nextProbeLogTime) {
             self.nextProbeLogTime = now + 5.0;
             self.probeLogCount++;
-            char msg[128];
+            uintptr_t mobaCam = ReadMemorySafe<uintptr_t>(
+                remoteCall, cameraSystem + kCameraSystem_MobaCamera);
+            uintptr_t reqs =
+                validOffsetPtr(mobaCam)
+                    ? ReadMemorySafe<uintptr_t>(
+                          remoteCall, mobaCam + kMobaCamera_Requirements)
+                    : 0;
+            uintptr_t camObj =
+                validOffsetPtr(reqs)
+                    ? ReadMemorySafe<uintptr_t>(
+                          remoteCall, reqs + kMobaRequirement_Camera)
+                    : 0;
+            uintptr_t mainCam = ReadMemorySafe<uintptr_t>(
+                remoteCall, cameraSystem + kCameraSystem_MainCamera);
+            char msg[192];
             snprintf(msg, sizeof(msg),
-                     "[AoV] probe: VPMatrix=0 cam=0x%llx act=0x%llx",
+                     "[AoV] probe: VP=0 cam=0x%llx moba=0x%llx cObj=0x%llx "
+                     "mainC=0x%llx act=0x%llx",
                      (unsigned long long)cameraSystem,
+                     (unsigned long long)mobaCam, (unsigned long long)camObj,
+                     (unsigned long long)mainCam,
                      (unsigned long long)actorManager);
             ds_log_msg(msg);
         }

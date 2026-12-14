@@ -68,6 +68,8 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
 @property(nonatomic, assign) RemoteObjectRef statusBannerLabel;
 @property(nonatomic, assign) CFAbsoluteTime bannerHideTimestamp;
 @property(nonatomic, assign) BOOL bannerHidden;
+@property(nonatomic, assign) NSInteger appliedContainerOri;
+@property(nonatomic, assign) CFAbsoluteTime nextOrientationCheckTime;
 
 @end
 
@@ -115,6 +117,8 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
         _statusBannerLabel = 0;
         _bannerHideTimestamp = 0;
         _bannerHidden = YES;
+        _appliedContainerOri = 0;
+        _nextOrientationCheckTime = 0;
     }
     return self;
 }
@@ -285,7 +289,8 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
         CGRect landBounds = CGRectMake(0, 0, longSide, shortSide);
         CGPoint hostCenter = CGPointMake(hostBounds.size.width * 0.5,
                                          hostBounds.size.height * 0.5);
-        CGFloat angle = (activeOri == 3) ? -M_PI_2 : M_PI_2;
+        CGFloat angle = (activeOri == 3) ? M_PI_2 : -M_PI_2;
+        self.appliedContainerOri = activeOri;
         RemoteObjectRef container = [self createRemoteUIViewWithFrame:CGRectZero];
         if (container) {
             [self makeWebViewTransparent:container];
@@ -1384,10 +1389,48 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
 }
 
 - (void)tickBannerIfNeeded {
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if (!self.bannerHidden && self.statusBannerLabel &&
-        CFAbsoluteTimeGetCurrent() >= self.bannerHideTimestamp) {
+        now >= self.bannerHideTimestamp) {
         [self setView:self.statusBannerLabel boolValue:YES selector:"setHidden:"];
         self.bannerHidden = YES;
+    }
+
+    if (self.springBoardMode && self.needsLandscapeRotation && self.parentView &&
+        now >= self.nextOrientationCheckTime) {
+        self.nextOrientationCheckTime = now + 1.0;
+        RemoteObjectRef uiApplicationClass = [self getClass:"UIApplication"];
+        RemoteObjectRef app =
+            uiApplicationClass
+                ? [self call:uiApplicationClass selector:"sharedApplication"]
+                : 0;
+        if (app) {
+            NSInteger curOri = (NSInteger)[self
+                callOnMain:app
+                  selector:"activeInterfaceOrientation"];
+            if (curOri == 0) {
+                curOri = (NSInteger)[self callOnMain:app
+                                            selector:"statusBarOrientation"];
+            }
+            if ((curOri == 3 || curOri == 4) &&
+                curOri != self.appliedContainerOri) {
+                uint64_t setTransformSEL = [self getSelector:"setTransform:"];
+                if (setTransformSEL) {
+                    CGFloat angle = (curOri == 3) ? M_PI_2 : -M_PI_2;
+                    CGAffineTransform t = CGAffineTransformMakeRotation(angle);
+                    const void *p[] = {&t};
+                    size_t s[] = {sizeof(t)};
+                    remote_msg_on_main_thread(self.remoteCall, self.parentView,
+                                              setTransformSEL, p, s, 1);
+                    self.appliedContainerOri = curOri;
+                    char msg[96];
+                    snprintf(msg, sizeof(msg),
+                             "[SB] orientation updated: ori=%ld",
+                             (long)curOri);
+                    ds_log_msg(msg);
+                }
+            }
+        }
     }
 }
 
@@ -1456,7 +1499,7 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
         }
         if (setTextSEL) {
             uint64_t rStr =
-                remote_NSString(self.remoteCall, "ESP Ready • v1.0.17");
+                remote_NSString(self.remoteCall, "ESP Ready • v1.0.18");
             if (rStr) {
                 const void *p[] = {&rStr};
                 size_t s[] = {sizeof(rStr)};
