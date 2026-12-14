@@ -25,7 +25,7 @@ extern CGRect remote_getCGRect(RemoteCall *proc, uint64_t obj, uint64_t sel);
 
 static const CGFloat kOverlayFABSize = 45.0;
 static const CGFloat kOverlayFABTrailingInset = 80.0;
-static const NSUInteger kMaxNativeESPSlots = 10;
+static const NSUInteger kMaxNativeESPSlots = 5;
 
 static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
     return MIN(MAX(value, lower), upper);
@@ -216,31 +216,6 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
         }
     }
 
-    uint64_t setBoundsSEL = [self getSelector:"setBounds:"];
-    if (setBoundsSEL) {
-        const void *p[] = {&bounds};
-        size_t s[] = {sizeof(bounds)};
-        remote_msg_on_main_thread(self.remoteCall, win, setBoundsSEL, p, s, 1);
-    }
-
-    uint64_t setCenterSEL = [self getSelector:"setCenter:"];
-    if (setCenterSEL) {
-        const void *p[] = {&center};
-        size_t s[] = {sizeof(center)};
-        remote_msg_on_main_thread(self.remoteCall, win, setCenterSEL, p, s, 1);
-    }
-
-    if (rotateLandscape) {
-        uint64_t setTransformSEL = [self getSelector:"setTransform:"];
-        if (setTransformSEL) {
-            CGAffineTransform t = CGAffineTransformMakeRotation(M_PI_2);
-            const void *p[] = {&t};
-            size_t s[] = {sizeof(t)};
-            remote_msg_on_main_thread(self.remoteCall, win, setTransformSEL, p,
-                                      s, 1);
-        }
-    }
-
     uint64_t setLevelSEL = [self getSelector:"setWindowLevel:"];
     if (setLevelSEL) {
         const void *p[] = {&windowLevel};
@@ -254,6 +229,37 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
         boolValue:interactive
          selector:"setUserInteractionEnabled:"];
     [self setView:win boolValue:hidden selector:"setHidden:"];
+
+    if (rotateLandscape) {
+        RemoteObjectRef container = [self createRemoteUIViewWithFrame:bounds];
+        if (container) {
+            [self makeWebViewTransparent:container];
+            [self setView:container boolValue:NO selector:"setHidden:"];
+            uint64_t setCenterSEL = [self getSelector:"setCenter:"];
+            if (setCenterSEL) {
+                const void *p[] = {&center};
+                size_t s[] = {sizeof(center)};
+                remote_msg_on_main_thread(self.remoteCall, container,
+                                          setCenterSEL, p, s, 1);
+            }
+            uint64_t setTransformSEL = [self getSelector:"setTransform:"];
+            if (setTransformSEL) {
+                CGAffineTransform t = CGAffineTransformMakeRotation(M_PI_2);
+                const void *p[] = {&t};
+                size_t s[] = {sizeof(t)};
+                remote_msg_on_main_thread(self.remoteCall, container,
+                                          setTransformSEL, p, s, 1);
+            }
+            uint64_t addSubSEL = [self getSelector:"addSubview:"];
+            if (addSubSEL) {
+                const void *p[] = {&container};
+                size_t s[] = {sizeof(container)};
+                remote_msg_on_main_thread(self.remoteCall, win, addSubSEL, p,
+                                          s, 1);
+            }
+            self.parentView = container;
+        }
+    }
     return win;
 }
 
@@ -419,6 +425,12 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
     if (!self.window) {
         LOG(@"[RemoteWebViewOverlay] window is NULL");
         return NO;
+    }
+
+    if (self.springBoardMode && self.parentView) {
+        LOG(@"[RemoteWebViewOverlay] parentView = container 0x%llx",
+            self.parentView);
+        return YES;
     }
 
     self.parentView = self.window;
@@ -1296,11 +1308,12 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
                                       1);
         }
 
+        RemoteObjectRef espTarget = self.parentView ?: self.window;
         RemoteObjectRef views[] = {boxView, hpBg, hpFill, label};
         for (int k = 0; k < 4; k++) {
             const void *p[] = {&views[k]};
             size_t s[] = {sizeof(views[k])};
-            remote_msg_on_main_thread(self.remoteCall, self.window,
+            remote_msg_on_main_thread(self.remoteCall, espTarget,
                                       addSubviewSEL, p, s, 1);
         }
 

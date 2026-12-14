@@ -158,9 +158,15 @@ static constexpr int kMaxHackMapWorldActors = 128;
           @autoreleasepool {
               if (self.unityFrameworkBase == 0) {
                   self.unityFrameworkBase = [self getUnityFrameworkBaseAddress];
-                  if (self.unityFrameworkBase != 0)
+                  if (self.unityFrameworkBase != 0) {
                       LOG(@"[AoV] UnityFramework base: 0x%llx",
                           self.unityFrameworkBase);
+                      char msg[96];
+                      snprintf(msg, sizeof(msg),
+                               "[AoV] UnityFramework base=0x%llx",
+                               self.unityFrameworkBase);
+                      ds_log_msg(msg);
+                  }
               }
               if (self.unityFrameworkBase != 0) {
                   if (self.pureExternalMode) {
@@ -179,9 +185,11 @@ static constexpr int kMaxHackMapWorldActors = 128;
                           }
                           if ([self.remoteWebViewOverlay setupBaseOverlay]) {
                               LOG(@"[AoV] SpringBoard full-screen overlay ready.");
+                              ds_log_msg("[SB] SpringBoard overlay ready");
                           } else {
                               LOG(@"[AoV] SpringBoard overlay setup failed, "
                                   @"will retry.");
+                              ds_log_msg("[SB] SpringBoard overlay setup failed");
                           }
                       } else {
                           OverlayWebSocketServer *ws =
@@ -196,7 +204,7 @@ static constexpr int kMaxHackMapWorldActors = 128;
                   }
               }
           }
-          usleep(10000);
+          usleep(33000);
       }
       LOG(@"[AoV] Snapshot loop stopped.");
     });
