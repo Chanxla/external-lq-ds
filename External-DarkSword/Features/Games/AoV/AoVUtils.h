@@ -187,8 +187,10 @@ static inline uintptr_t MonoSingleton_CameraSystem(RemoteCall *remoteCall,
                                                    uint64_t base) {
     uintptr_t expectedCls = ReadMemorySafe<uintptr_t>(
         remoteCall, base + kCameraSystem_TypeInfo);
-    if (!checkValidPointer64bits(expectedCls))
+    if (!validOffsetPtr(expectedCls) ||
+        !validOffsetPtr(ReadMemorySafe<uintptr_t>(remoteCall, expectedCls))) {
         expectedCls = 0;
+    }
 
     uintptr_t inst = ReadSingletonFromTypeInfo(
         remoteCall, base, kCameraSystem_TypeInfo, nullptr, nullptr);

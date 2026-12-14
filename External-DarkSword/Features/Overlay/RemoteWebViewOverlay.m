@@ -9,6 +9,7 @@
 #import "../../App/Configuration/Config.h"
 #import "../../App/Configuration/Macros.h"
 #import "OverlayWebSocketServer.h"
+#include <dlfcn.h>
 extern void ds_log_msg(const char *message);
 
 extern uint64_t remote_getClass(RemoteCall *process, const char *name);
@@ -65,6 +66,25 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
 @property(nonatomic, strong) NSMutableArray<NSNumber *> *nativeLabels;
 @property(nonatomic, strong) NSMutableArray<NSNumber *> *nativeSlotMasks;
 @property(nonatomic, strong) NSMutableArray<NSString *> *nativeLastTexts;
+@property(nonatomic, strong) NSMutableArray<NSValue *> *nativeLastBoxFrames;
+@property(nonatomic, strong) NSMutableArray<NSValue *> *nativeLastHpBgFrames;
+@property(nonatomic, strong) NSMutableArray<NSValue *> *nativeLastHpFillFrames;
+@property(nonatomic, strong) NSMutableArray<NSValue *> *nativeLastLabelFrames;
+@property(nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *cachedClasses;
+@property(nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *cachedSelectors;
+@property(nonatomic, assign) RemoteObjectRef clsNSInvocation;
+@property(nonatomic, assign) uint64_t selInvocationWithMethodSignature;
+@property(nonatomic, assign) uint64_t selSetSelector;
+@property(nonatomic, assign) uint64_t selSetArgumentAtIndex;
+@property(nonatomic, assign) uint64_t selPerformOnMainThread;
+@property(nonatomic, assign) uint64_t selInvokeWithTarget;
+@property(nonatomic, assign) RemoteObjectRef sigSetFrame;
+@property(nonatomic, assign) RemoteObjectRef sigSetHidden;
+@property(nonatomic, assign) RemoteObjectRef sigSetText;
+@property(nonatomic, assign) void *fnAutoreleasePoolPush;
+@property(nonatomic, assign) void *fnAutoreleasePoolPop;
+@property(nonatomic, assign) CFAbsoluteTime nextNativeUpdateTime;
+@property(nonatomic, assign) BOOL hadVisibleNativeSlot;
 @property(nonatomic, assign) RemoteObjectRef statusBannerLabel;
 @property(nonatomic, assign) CFAbsoluteTime bannerHideTimestamp;
 @property(nonatomic, assign) BOOL bannerHidden;
@@ -114,6 +134,16 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
         _nativeLabels = [NSMutableArray array];
         _nativeSlotMasks = [NSMutableArray array];
         _nativeLastTexts = [NSMutableArray array];
+        _nativeLastBoxFrames = [NSMutableArray array];
+        _nativeLastHpBgFrames = [NSMutableArray array];
+        _nativeLastHpFillFrames = [NSMutableArray array];
+        _nativeLastLabelFrames = [NSMutableArray array];
+        _cachedClasses = [NSMutableDictionary dictionary];
+        _cachedSelectors = [NSMutableDictionary dictionary];
+        _fnAutoreleasePoolPush = dlsym(RTLD_DEFAULT, "objc_autoreleasePoolPush");
+        _fnAutoreleasePoolPop = dlsym(RTLD_DEFAULT, "objc_autoreleasePoolPop");
+        _nextNativeUpdateTime = 0;
+        _hadVisibleNativeSlot = NO;
         _statusBannerLabel = 0;
         _bannerHideTimestamp = 0;
         _bannerHidden = YES;
@@ -127,11 +157,149 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
 #pragma mark - Remote runtime helpers
 
 - (RemoteObjectRef)getClass:(const char *)name {
-    return remote_getClass(self.remoteCall, name);
+    if (!name)
+        return 0;
+    NSString *key = @(name);
+    NSNumber *cached = self.cachedClasses[key];
+    if (cached)
+        return cached.unsignedLongLongValue;
+    RemoteObjectRef cls = remote_getClass(self.remoteCall, name);
+    if (cls)
+        self.cachedClasses[key] = @(cls);
+    return cls;
 }
 
 - (uint64_t)getSelector:(const char *)name {
-    return remote_sel(self.remoteCall, name);
+    if (!name)
+        return 0;
+    NSString *key = @(name);
+    NSNumber *cached = self.cachedSelectors[key];
+    if (cached)
+        return cached.unsignedLongLongValue;
+    uint64_t sel = remote_sel(self.remoteCall, name);
+    if (sel)
+        self.cachedSelectors[key] = @(sel);
+    return sel;
+}
+
+- (uint64_t)pushRemoteAutoreleasePool {
+    if (!self.remoteCall || !self.fnAutoreleasePoolPush)
+        return 0;
+    uint64_t dummy[1] = {0};
+    return [self.remoteCall
+        doRemoteCallStableWithTimeout:5
+                         functionName:(char *)"objc_autoreleasePoolPush"
+                      functionPointer:self.fnAutoreleasePoolPush
+                                 args:dummy
+                             argCount:0];
+}
+
+- (void)popRemoteAutoreleasePool:(uint64_t)pool {
+    if (!self.remoteCall || !self.fnAutoreleasePoolPop || !pool)
+        return;
+    uint64_t args[1] = {pool};
+    [self.remoteCall
+        doRemoteCallStableWithTimeout:5
+                         functionName:(char *)"objc_autoreleasePoolPop"
+                      functionPointer:self.fnAutoreleasePoolPop
+                                 args:args
+                             argCount:1];
+}
+
+- (void)prepareCachedInvocationHelpersWithSampleView:(RemoteObjectRef)view
+                                         sampleLabel:(RemoteObjectRef)label {
+    self.clsNSInvocation = [self getClass:"NSInvocation"];
+    self.selInvocationWithMethodSignature =
+        [self getSelector:"invocationWithMethodSignature:"];
+    self.selSetSelector = [self getSelector:"setSelector:"];
+    self.selSetArgumentAtIndex = [self getSelector:"setArgument:atIndex:"];
+    self.selPerformOnMainThread =
+        [self getSelector:"performSelectorOnMainThread:withObject:waitUntilDone:"];
+    self.selInvokeWithTarget = [self getSelector:"invokeWithTarget:"];
+
+    uint64_t selSig = [self getSelector:"methodSignatureForSelector:"];
+    uint64_t selRetain = [self getSelector:"retain"];
+    if (!selSig || !selRetain)
+        return;
+
+    if (view && !self.sigSetFrame) {
+        uint64_t s = [self getSelector:"setFrame:"];
+        RemoteObjectRef sig =
+            s ? remote_msg(self.remoteCall, view, selSig, s, 0, 0, 0) : 0;
+        if (sig) {
+            remote_msg(self.remoteCall, sig, selRetain, 0, 0, 0, 0);
+            self.sigSetFrame = sig;
+        }
+    }
+    if (view && !self.sigSetHidden) {
+        uint64_t s = [self getSelector:"setHidden:"];
+        RemoteObjectRef sig =
+            s ? remote_msg(self.remoteCall, view, selSig, s, 0, 0, 0) : 0;
+        if (sig) {
+            remote_msg(self.remoteCall, sig, selRetain, 0, 0, 0, 0);
+            self.sigSetHidden = sig;
+        }
+    }
+    if (label && !self.sigSetText) {
+        uint64_t s = [self getSelector:"setText:"];
+        RemoteObjectRef sig =
+            s ? remote_msg(self.remoteCall, label, selSig, s, 0, 0, 0) : 0;
+        if (sig) {
+            remote_msg(self.remoteCall, sig, selRetain, 0, 0, 0, 0);
+            self.sigSetText = sig;
+        }
+    }
+}
+
+- (BOOL)fastInvokeOnMainTarget:(RemoteObjectRef)target
+                      selector:(uint64_t)selector
+                     signature:(RemoteObjectRef)signature
+                       argData:(const void *)argData
+                       argSize:(size_t)argSize {
+    if (!self.remoteCall || !target || !selector)
+        return NO;
+
+    if (!self.clsNSInvocation || !signature ||
+        !self.selInvocationWithMethodSignature || !self.selSetSelector ||
+        !self.selSetArgumentAtIndex || !self.selPerformOnMainThread ||
+        !self.selInvokeWithTarget) {
+        const void *p[] = {argData};
+        size_t s[] = {argSize};
+        remote_msg_on_main_thread(self.remoteCall, target, selector, p, s, 1);
+        return YES;
+    }
+
+    uint64_t inv = remote_msg(self.remoteCall, self.clsNSInvocation,
+                              self.selInvocationWithMethodSignature, signature,
+                              0, 0, 0);
+    if (!inv)
+        return NO;
+
+    remote_msg(self.remoteCall, inv, self.selSetSelector, selector, 0, 0, 0);
+    uint64_t memRemote = self.remoteCall.trojanMem;
+    if (!memRemote)
+        return NO;
+
+    if (argData && argSize > 0) {
+        if (![self.remoteCall remote_write:memRemote
+                                      from:argData
+                                      size:argSize]) {
+            return NO;
+        }
+        remote_msg(self.remoteCall, inv, self.selSetArgumentAtIndex, memRemote,
+                   2, 0, 0);
+    }
+
+    remote_msg(self.remoteCall, inv, self.selPerformOnMainThread,
+               self.selInvokeWithTarget, target, 1, 0);
+    return YES;
+}
+
+static BOOL FrameNearlyEqual(CGRect a, CGRect b) {
+    return fabs(a.origin.x - b.origin.x) < 1.5 &&
+           fabs(a.origin.y - b.origin.y) < 1.5 &&
+           fabs(a.size.width - b.size.width) < 1.5 &&
+           fabs(a.size.height - b.size.height) < 1.5;
 }
 
 - (RemoteObjectRef)call:(RemoteObjectRef)receiver
@@ -1376,6 +1544,14 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
         [self.nativeLabels removeAllObjects];
         [self.nativeSlotMasks removeAllObjects];
         [self.nativeLastTexts removeAllObjects];
+        [self.nativeLastBoxFrames removeAllObjects];
+        [self.nativeLastHpBgFrames removeAllObjects];
+        [self.nativeLastHpFillFrames removeAllObjects];
+        [self.nativeLastLabelFrames removeAllObjects];
+        self.sigSetFrame = 0;
+        self.sigSetHidden = 0;
+        self.sigSetText = 0;
+        self.hadVisibleNativeSlot = NO;
     }
 }
 
@@ -1429,29 +1605,34 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
 
     if (self.springBoardMode && self.needsLandscapeRotation && self.parentView &&
         now >= self.nextOrientationCheckTime) {
-        self.nextOrientationCheckTime = now + 1.0;
-        RemoteObjectRef uiApplicationClass = [self getClass:"UIApplication"];
-        RemoteObjectRef app =
-            uiApplicationClass
-                ? [self call:uiApplicationClass selector:"sharedApplication"]
-                : 0;
-        if (app) {
-            NSInteger curOri = (NSInteger)[self
-                callOnMain:app
-                  selector:"activeInterfaceOrientation"];
-            if (curOri == 0) {
-                curOri = (NSInteger)[self callOnMain:app
-                                            selector:"statusBarOrientation"];
+        self.nextOrientationCheckTime = now + 2.5;
+        uint64_t pool = [self pushRemoteAutoreleasePool];
+        @try {
+            RemoteObjectRef uiApplicationClass = [self getClass:"UIApplication"];
+            RemoteObjectRef app =
+                uiApplicationClass
+                    ? [self call:uiApplicationClass selector:"sharedApplication"]
+                    : 0;
+            if (app) {
+                NSInteger curOri = (NSInteger)[self
+                    callOnMain:app
+                      selector:"activeInterfaceOrientation"];
+                if (curOri == 0) {
+                    curOri = (NSInteger)[self callOnMain:app
+                                                selector:"statusBarOrientation"];
+                }
+                if ((curOri == 3 || curOri == 4) &&
+                    curOri != self.appliedContainerOri) {
+                    [self applyLandscapeTransformForOrientation:curOri];
+                    char msg[96];
+                    snprintf(msg, sizeof(msg),
+                             "[SB] orientation updated: ori=%ld",
+                             (long)curOri);
+                    ds_log_msg(msg);
+                }
             }
-            if ((curOri == 3 || curOri == 4) &&
-                curOri != self.appliedContainerOri) {
-                [self applyLandscapeTransformForOrientation:curOri];
-                char msg[96];
-                snprintf(msg, sizeof(msg),
-                         "[SB] orientation updated: ori=%ld",
-                         (long)curOri);
-                ds_log_msg(msg);
-            }
+        } @finally {
+            [self popRemoteAutoreleasePool:pool];
         }
     }
 }
@@ -1466,6 +1647,10 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
     [self.nativeLabels removeAllObjects];
     [self.nativeSlotMasks removeAllObjects];
     [self.nativeLastTexts removeAllObjects];
+    [self.nativeLastBoxFrames removeAllObjects];
+    [self.nativeLastHpBgFrames removeAllObjects];
+    [self.nativeLastHpFillFrames removeAllObjects];
+    [self.nativeLastLabelFrames removeAllObjects];
 
     RemoteObjectRef uiColorClass = [self getClass:"UIColor"];
     RemoteObjectRef clearColor =
@@ -1521,7 +1706,7 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
         }
         if (setTextSEL) {
             uint64_t rStr =
-                remote_NSString(self.remoteCall, "ESP Ready • v1.0.22");
+                remote_NSString(self.remoteCall, "ESP Ready • v1.0.23");
             if (rStr) {
                 const void *p[] = {&rStr};
                 size_t s[] = {sizeof(rStr)};
@@ -1540,22 +1725,12 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
         self.bannerHidden = NO;
     }
 
+    RemoteObjectRef cgGreen =
+        greenColor ? [self callOnMain:greenColor selector:"CGColor"] : 0;
+    uint64_t layerSEL = [self getSelector:"layer"];
+    uint64_t setBorderWSEL = [self getSelector:"setBorderWidth:"];
+    uint64_t setBorderCSEL = [self getSelector:"setBorderColor:"];
     const CGFloat kBoxInit = 100.0;
-    const CGFloat kEdge = 1.5;
-    const CGRect edgeFrames[4] = {
-        CGRectMake(0.0, 0.0, kBoxInit, kEdge),
-        CGRectMake(0.0, kBoxInit - kEdge, kBoxInit, kEdge),
-        CGRectMake(0.0, 0.0, kEdge, kBoxInit),
-        CGRectMake(kBoxInit - kEdge, 0.0, kEdge, kBoxInit),
-    };
-    const NSUInteger edgeMasks[4] = {
-        UIViewAutoresizingFlexibleWidth |
-            UIViewAutoresizingFlexibleBottomMargin,
-        UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleTopMargin,
-        UIViewAutoresizingFlexibleHeight |
-            UIViewAutoresizingFlexibleRightMargin,
-        UIViewAutoresizingFlexibleHeight | UIViewAutoresizingFlexibleLeftMargin,
-    };
 
     for (NSUInteger i = 0; i < kMaxNativeESPSlots; i++) {
         RemoteObjectRef boxView = [self
@@ -1578,23 +1753,24 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
                                       1);
         }
 
-        for (int e = 0; e < 4; e++) {
-            RemoteObjectRef edge =
-                [self createRemoteUIViewWithFrame:edgeFrames[e]];
-            if (!edge)
-                return NO;
-            if (greenColor && setBgSEL) {
-                const void *p[] = {&greenColor};
-                size_t s[] = {sizeof(greenColor)};
-                remote_msg_on_main_thread(self.remoteCall, edge, setBgSEL, p, s,
-                                          1);
+        RemoteObjectRef boxLayer =
+            layerSEL ? remote_msg_on_main_thread(self.remoteCall, boxView,
+                                                 layerSEL, NULL, NULL, 0)
+                     : 0;
+        if (boxLayer) {
+            if (setBorderWSEL) {
+                CGFloat bw = 1.5;
+                const void *p[] = {&bw};
+                size_t s[] = {sizeof(bw)};
+                remote_msg_on_main_thread(self.remoteCall, boxLayer,
+                                          setBorderWSEL, p, s, 1);
             }
-            [self setAutoresizingMask:edgeMasks[e] forView:edge];
-            [self setView:edge boolValue:NO selector:"setHidden:"];
-            const void *ep[] = {&edge};
-            size_t es[] = {sizeof(edge)};
-            remote_msg_on_main_thread(self.remoteCall, boxView, addSubviewSEL,
-                                      ep, es, 1);
+            if (cgGreen && setBorderCSEL) {
+                const void *p[] = {&cgGreen};
+                size_t s[] = {sizeof(cgGreen)};
+                remote_msg_on_main_thread(self.remoteCall, boxLayer,
+                                          setBorderCSEL, p, s, 1);
+            }
         }
 
         if (hpBgColor && setBgSEL) {
@@ -1643,8 +1819,15 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
         [self.nativeLabels addObject:@(label)];
         [self.nativeSlotMasks addObject:@0];
         [self.nativeLastTexts addObject:@""];
+        NSValue *zeroRect = [NSValue valueWithCGRect:CGRectZero];
+        [self.nativeLastBoxFrames addObject:zeroRect];
+        [self.nativeLastHpBgFrames addObject:zeroRect];
+        [self.nativeLastHpFillFrames addObject:zeroRect];
+        [self.nativeLastLabelFrames addObject:zeroRect];
 
         if (i == 0) {
+            [self prepareCachedInvocationHelpersWithSampleView:boxView
+                                                   sampleLabel:label];
             ds_log_msg("[SB] 3b: slot0 ok");
         }
     }
@@ -1663,152 +1846,272 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
     NSUInteger mask = self.nativeSlotMasks[i].unsignedIntegerValue;
     if (mask == 0)
         return;
+    uint64_t setHiddenSEL = [self getSelector:"setHidden:"];
+    BOOL yesVal = YES;
     if (mask & 1) {
-        [self setView:self.nativeBoxViews[i].unsignedLongLongValue
-            boolValue:YES
-             selector:"setHidden:"];
+        [self fastInvokeOnMainTarget:self.nativeBoxViews[i].unsignedLongLongValue
+                            selector:setHiddenSEL
+                           signature:self.sigSetHidden
+                             argData:&yesVal
+                             argSize:sizeof(yesVal)];
     }
     if (mask & 2) {
-        [self setView:self.nativeHpBgViews[i].unsignedLongLongValue
-            boolValue:YES
-             selector:"setHidden:"];
-        [self setView:self.nativeHpFillViews[i].unsignedLongLongValue
-            boolValue:YES
-             selector:"setHidden:"];
+        [self fastInvokeOnMainTarget:self.nativeHpBgViews[i].unsignedLongLongValue
+                            selector:setHiddenSEL
+                           signature:self.sigSetHidden
+                             argData:&yesVal
+                             argSize:sizeof(yesVal)];
+        [self fastInvokeOnMainTarget:self.nativeHpFillViews[i].unsignedLongLongValue
+                            selector:setHiddenSEL
+                           signature:self.sigSetHidden
+                             argData:&yesVal
+                             argSize:sizeof(yesVal)];
     }
     if (mask & 4) {
-        [self setView:self.nativeLabels[i].unsignedLongLongValue
-            boolValue:YES
-             selector:"setHidden:"];
+        [self fastInvokeOnMainTarget:self.nativeLabels[i].unsignedLongLongValue
+                            selector:setHiddenSEL
+                           signature:self.sigSetHidden
+                             argData:&yesVal
+                             argSize:sizeof(yesVal)];
     }
     self.nativeSlotMasks[i] = @0;
 }
 
 - (BOOL)updateNativeSpringBoardTargets:(NSArray<NSDictionary *> *)targets {
-    [self tickBannerIfNeeded];
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    BOOL forceImmediateClear = (targets.count == 0 && self.hadVisibleNativeSlot);
+    if (!forceImmediateClear && now < self.nextNativeUpdateTime)
+        return YES;
+    self.nextNativeUpdateTime = now + 0.06;
 
-    uint64_t setTextSEL = [self getSelector:"setText:"];
-    CGFloat sw = self.cachedScreenWidth > 0 ? self.cachedScreenWidth : kWidth;
-    CGFloat sh = self.cachedScreenHeight > 0 ? self.cachedScreenHeight : kHeight;
-    NSUInteger slot = 0;
+    uint64_t pool = [self pushRemoteAutoreleasePool];
+    @try {
+        [self tickBannerIfNeeded];
 
-    for (NSDictionary *data in targets) {
-        if (slot >= kMaxNativeESPSlots)
-            break;
-        if (![data[@"visible"] boolValue])
-            continue;
+        uint64_t setFrameSEL = [self getSelector:"setFrame:"];
+        uint64_t setHiddenSEL = [self getSelector:"setHidden:"];
+        uint64_t setTextSEL = [self getSelector:"setText:"];
+        BOOL noVal = NO;
+        BOOL yesVal = YES;
+        CGFloat sw =
+            self.cachedScreenWidth > 0 ? self.cachedScreenWidth : kWidth;
+        CGFloat sh =
+            self.cachedScreenHeight > 0 ? self.cachedScreenHeight : kHeight;
+        NSUInteger slot = 0;
 
-        CGFloat sx = [data[@"sx"] doubleValue];
-        CGFloat sy = [data[@"sy"] doubleValue];
-        BOOL inBounds = [data[@"onScreen"] boolValue] ||
-                        (sx >= -60.0 && sx <= sw + 60.0 && sy >= -60.0 &&
-                         sy <= sh + 60.0);
-        if (!inBounds)
-            continue;
+        for (NSDictionary *data in targets) {
+            if (slot >= kMaxNativeESPSlots)
+                break;
+            if (![data[@"visible"] boolValue])
+                continue;
 
-        BOOL drawBox =
-            (data[@"drawBox"] != nil) ? [data[@"drawBox"] boolValue] : YES;
-        BOOL hasBox = [data[@"hasBox"] boolValue];
-        CGFloat bx = [data[@"boxX"] doubleValue];
-        CGFloat by = [data[@"boxY"] doubleValue];
-        CGFloat bw = [data[@"boxW"] doubleValue];
-        CGFloat bh = [data[@"boxH"] doubleValue];
-        if (!hasBox || bw <= 2.0 || bh <= 2.0) {
-            bw = 36.0;
-            bh = 56.0;
-            bx = sx - bw * 0.5;
-            by = sy - bh * 0.5;
-        }
+            CGFloat sx = [data[@"sx"] doubleValue];
+            CGFloat sy = [data[@"sy"] doubleValue];
+            BOOL inBounds = [data[@"onScreen"] boolValue] ||
+                            (sx >= -60.0 && sx <= sw + 60.0 && sy >= -60.0 &&
+                             sy <= sh + 60.0);
+            if (!inBounds)
+                continue;
 
-        RemoteObjectRef boxView = self.nativeBoxViews[slot].unsignedLongLongValue;
-        RemoteObjectRef hpBg = self.nativeHpBgViews[slot].unsignedLongLongValue;
-        RemoteObjectRef hpFill =
-            self.nativeHpFillViews[slot].unsignedLongLongValue;
-        RemoteObjectRef label = self.nativeLabels[slot].unsignedLongLongValue;
-
-        NSUInteger prevMask = self.nativeSlotMasks[slot].unsignedIntegerValue;
-        NSUInteger newMask = 0;
-
-        if (drawBox) {
-            [self setFrame:CGRectMake(bx, by, bw, bh) forView:boxView];
-            newMask |= 1;
-            if (!(prevMask & 1)) {
-                [self setView:boxView boolValue:NO selector:"setHidden:"];
+            BOOL drawBox =
+                (data[@"drawBox"] != nil) ? [data[@"drawBox"] boolValue] : YES;
+            BOOL hasBox = [data[@"hasBox"] boolValue];
+            CGFloat bx = [data[@"boxX"] doubleValue];
+            CGFloat by = [data[@"boxY"] doubleValue];
+            CGFloat bw = [data[@"boxW"] doubleValue];
+            CGFloat bh = [data[@"boxH"] doubleValue];
+            if (!hasBox || bw <= 2.0 || bh <= 2.0) {
+                bw = 36.0;
+                bh = 56.0;
+                bx = sx - bw * 0.5;
+                by = sy - bh * 0.5;
             }
-        } else if (prevMask & 1) {
-            [self setView:boxView boolValue:YES selector:"setHidden:"];
-        }
+            bw = OverlayClamp(bw, 12.0, 220.0);
+            bh = OverlayClamp(bh, 18.0, 320.0);
 
-        BOOL drawHealth = [data[@"drawHealth"] boolValue];
-        NSInteger hp = [data[@"hp"] integerValue];
-        NSInteger maxHp = [data[@"maxHp"] integerValue];
-        if (drawHealth && maxHp > 0) {
-            CGFloat ratio = OverlayClamp((CGFloat)hp / (CGFloat)maxHp, 0.0, 1.0);
-            CGFloat barW = MAX(bw, 34.0);
-            CGFloat barX = bx + (bw - barW) * 0.5;
-            CGFloat barY = by - 7.0;
-            [self setFrame:CGRectMake(barX, barY, barW, 4.0) forView:hpBg];
-            [self setFrame:CGRectMake(barX, barY, barW * ratio, 4.0)
-                   forView:hpFill];
-            newMask |= 2;
-            if (!(prevMask & 2)) {
-                [self setView:hpBg boolValue:NO selector:"setHidden:"];
-                [self setView:hpFill boolValue:NO selector:"setHidden:"];
-            }
-        } else if (prevMask & 2) {
-            [self setView:hpBg boolValue:YES selector:"setHidden:"];
-            [self setView:hpFill boolValue:YES selector:"setHidden:"];
-        }
+            RemoteObjectRef boxView =
+                self.nativeBoxViews[slot].unsignedLongLongValue;
+            RemoteObjectRef hpBg =
+                self.nativeHpBgViews[slot].unsignedLongLongValue;
+            RemoteObjectRef hpFill =
+                self.nativeHpFillViews[slot].unsignedLongLongValue;
+            RemoteObjectRef label =
+                self.nativeLabels[slot].unsignedLongLongValue;
 
-        BOOL drawName = [data[@"drawName"] boolValue];
-        BOOL drawDist = [data[@"drawDistance"] boolValue];
-        NSString *name = data[@"name"] ?: @"";
-        CGFloat dist = [data[@"distance"] doubleValue];
-        NSString *text = @"";
-        if (drawName && name.length > 0 && drawDist) {
-            text = [NSString stringWithFormat:@"%@ (%.0fm)", name, dist];
-        } else if (drawName && name.length > 0) {
-            text = name;
-        } else if (drawDist) {
-            text = [NSString stringWithFormat:@"%.0fm", dist];
-        }
-        if (text.length > 0 && setTextSEL) {
-            if (![text isEqualToString:self.nativeLastTexts[slot]]) {
-                uint64_t rStr =
-                    remote_NSString(self.remoteCall, text.UTF8String);
-                if (rStr) {
-                    const void *p[] = {&rStr};
-                    size_t s[] = {sizeof(rStr)};
-                    remote_msg_on_main_thread(self.remoteCall, label,
-                                              setTextSEL, p, s, 1);
-                    [self callOnMain:rStr selector:"release"];
+            NSUInteger prevMask = self.nativeSlotMasks[slot].unsignedIntegerValue;
+            NSUInteger newMask = 0;
+
+            if (drawBox) {
+                CGRect boxRect = CGRectMake(bx, by, bw, bh);
+                if (!(prevMask & 1) ||
+                    !FrameNearlyEqual(
+                        boxRect,
+                        self.nativeLastBoxFrames[slot].CGRectValue)) {
+                    [self fastInvokeOnMainTarget:boxView
+                                        selector:setFrameSEL
+                                       signature:self.sigSetFrame
+                                         argData:&boxRect
+                                         argSize:sizeof(boxRect)];
+                    self.nativeLastBoxFrames[slot] =
+                        [NSValue valueWithCGRect:boxRect];
                 }
-                self.nativeLastTexts[slot] = text;
+                newMask |= 1;
+                if (!(prevMask & 1)) {
+                    [self fastInvokeOnMainTarget:boxView
+                                        selector:setHiddenSEL
+                                       signature:self.sigSetHidden
+                                         argData:&noVal
+                                         argSize:sizeof(noVal)];
+                }
+            } else if (prevMask & 1) {
+                [self fastInvokeOnMainTarget:boxView
+                                    selector:setHiddenSEL
+                                   signature:self.sigSetHidden
+                                     argData:&yesVal
+                                     argSize:sizeof(yesVal)];
             }
-            [self setFrame:CGRectMake(bx + bw * 0.5 - 65.0, by - 22.0, 130.0,
-                                      13.0)
-                   forView:label];
-            newMask |= 4;
-            if (!(prevMask & 4)) {
-                [self setView:label boolValue:NO selector:"setHidden:"];
+
+            BOOL drawHealth = [data[@"drawHealth"] boolValue];
+            NSInteger hp = [data[@"hp"] integerValue];
+            NSInteger maxHp = [data[@"maxHp"] integerValue];
+            if (drawHealth && maxHp > 0) {
+                CGFloat ratio =
+                    OverlayClamp((CGFloat)hp / (CGFloat)maxHp, 0.0, 1.0);
+                CGFloat barW = MAX(bw, 34.0);
+                CGFloat barX = bx + (bw - barW) * 0.5;
+                CGFloat barY = by - 7.0;
+                CGRect bgRect = CGRectMake(barX, barY, barW, 4.0);
+                CGRect fillRect = CGRectMake(barX, barY, barW * ratio, 4.0);
+                if (!(prevMask & 2) ||
+                    !FrameNearlyEqual(
+                        bgRect,
+                        self.nativeLastHpBgFrames[slot].CGRectValue)) {
+                    [self fastInvokeOnMainTarget:hpBg
+                                        selector:setFrameSEL
+                                       signature:self.sigSetFrame
+                                         argData:&bgRect
+                                         argSize:sizeof(bgRect)];
+                    self.nativeLastHpBgFrames[slot] =
+                        [NSValue valueWithCGRect:bgRect];
+                }
+                if (!(prevMask & 2) ||
+                    !FrameNearlyEqual(
+                        fillRect,
+                        self.nativeLastHpFillFrames[slot].CGRectValue)) {
+                    [self fastInvokeOnMainTarget:hpFill
+                                        selector:setFrameSEL
+                                       signature:self.sigSetFrame
+                                         argData:&fillRect
+                                         argSize:sizeof(fillRect)];
+                    self.nativeLastHpFillFrames[slot] =
+                        [NSValue valueWithCGRect:fillRect];
+                }
+                newMask |= 2;
+                if (!(prevMask & 2)) {
+                    [self fastInvokeOnMainTarget:hpBg
+                                        selector:setHiddenSEL
+                                       signature:self.sigSetHidden
+                                         argData:&noVal
+                                         argSize:sizeof(noVal)];
+                    [self fastInvokeOnMainTarget:hpFill
+                                        selector:setHiddenSEL
+                                       signature:self.sigSetHidden
+                                         argData:&noVal
+                                         argSize:sizeof(noVal)];
+                }
+            } else if (prevMask & 2) {
+                [self fastInvokeOnMainTarget:hpBg
+                                    selector:setHiddenSEL
+                                   signature:self.sigSetHidden
+                                     argData:&yesVal
+                                     argSize:sizeof(yesVal)];
+                [self fastInvokeOnMainTarget:hpFill
+                                    selector:setHiddenSEL
+                                   signature:self.sigSetHidden
+                                     argData:&yesVal
+                                     argSize:sizeof(yesVal)];
             }
-        } else if (prevMask & 4) {
-            [self setView:label boolValue:YES selector:"setHidden:"];
+
+            BOOL drawName = [data[@"drawName"] boolValue];
+            BOOL drawDist = [data[@"drawDistance"] boolValue];
+            NSString *name = data[@"name"] ?: @"";
+            CGFloat dist = [data[@"distance"] doubleValue];
+            NSString *text = @"";
+            if (drawName && name.length > 0 && drawDist) {
+                text = [NSString stringWithFormat:@"%@ (%.0fm)", name, dist];
+            } else if (drawName && name.length > 0) {
+                text = name;
+            } else if (drawDist) {
+                text = [NSString stringWithFormat:@"%.0fm", dist];
+            }
+            if (text.length > 0 && setTextSEL) {
+                if (![text isEqualToString:self.nativeLastTexts[slot]]) {
+                    uint64_t rStr =
+                        remote_NSString(self.remoteCall, text.UTF8String);
+                    if (rStr) {
+                        [self fastInvokeOnMainTarget:label
+                                            selector:setTextSEL
+                                           signature:self.sigSetText
+                                             argData:&rStr
+                                             argSize:sizeof(rStr)];
+                        remote_msg(self.remoteCall, rStr,
+                                   [self getSelector:"release"], 0, 0, 0, 0);
+                    }
+                    self.nativeLastTexts[slot] = text;
+                }
+                CGRect lblRect =
+                    CGRectMake(bx + bw * 0.5 - 65.0, by - 22.0, 130.0, 13.0);
+                if (!(prevMask & 4) ||
+                    !FrameNearlyEqual(
+                        lblRect,
+                        self.nativeLastLabelFrames[slot].CGRectValue)) {
+                    [self fastInvokeOnMainTarget:label
+                                        selector:setFrameSEL
+                                       signature:self.sigSetFrame
+                                         argData:&lblRect
+                                         argSize:sizeof(lblRect)];
+                    self.nativeLastLabelFrames[slot] =
+                        [NSValue valueWithCGRect:lblRect];
+                }
+                newMask |= 4;
+                if (!(prevMask & 4)) {
+                    [self fastInvokeOnMainTarget:label
+                                        selector:setHiddenSEL
+                                       signature:self.sigSetHidden
+                                         argData:&noVal
+                                         argSize:sizeof(noVal)];
+                }
+            } else if (prevMask & 4) {
+                [self fastInvokeOnMainTarget:label
+                                    selector:setHiddenSEL
+                                   signature:self.sigSetHidden
+                                     argData:&yesVal
+                                     argSize:sizeof(yesVal)];
+            }
+
+            self.nativeSlotMasks[slot] = @(newMask);
+            slot++;
         }
 
-        self.nativeSlotMasks[slot] = @(newMask);
-        slot++;
+        self.hadVisibleNativeSlot = (slot > 0);
+        for (NSUInteger i = slot; i < kMaxNativeESPSlots; i++) {
+            [self hideNativeSlot:i];
+        }
+        return YES;
+    } @finally {
+        [self popRemoteAutoreleasePool:pool];
     }
-
-    for (NSUInteger i = slot; i < kMaxNativeESPSlots; i++) {
-        [self hideNativeSlot:i];
-    }
-    return YES;
 }
 
 - (void)clearNativeSpringBoardTargets {
-    for (NSUInteger i = 0; i < kMaxNativeESPSlots; i++) {
-        [self hideNativeSlot:i];
+    uint64_t pool = [self pushRemoteAutoreleasePool];
+    @try {
+        self.hadVisibleNativeSlot = NO;
+        for (NSUInteger i = 0; i < kMaxNativeESPSlots; i++) {
+            [self hideNativeSlot:i];
+        }
+    } @finally {
+        [self popRemoteAutoreleasePool:pool];
     }
 }
 

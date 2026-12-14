@@ -551,8 +551,26 @@ static uintptr_t TestCameraCandidateInstance(RemoteCall *remoteCall,
         ds_log_msg(nmsg);
         if (tiCam != 0)
             return tiCam;
-        if (hiCam != 0)
+        if (hiCam != 0) {
+            uintptr_t mi = ReadMemorySafe<uintptr_t>(
+                remoteCall, self.unityFrameworkBase + kCameraSystem_HasInstance);
+            uintptr_t mCls =
+                validOffsetPtr(mi)
+                    ? ReadMemorySafe<uintptr_t>(remoteCall, mi + kMethodInfo_Klass)
+                    : 0;
+            uintptr_t sf =
+                validOffsetPtr(mCls)
+                    ? ReadMemorySafe<uintptr_t>(
+                          remoteCall, mCls + kIl2CppClass_StaticFields)
+                    : 0;
+            if (checkValidPointer64bits(sf) &&
+                ReadMemorySafe<uintptr_t>(remoteCall, sf) == hiCam) {
+                self.cachedCameraStaticFields = sf;
+                self.cachedCameraClass =
+                    ReadMemorySafe<uintptr_t>(remoteCall, hiCam);
+            }
             return hiCam;
+        }
         if (evCam != 0)
             return evCam;
     }
@@ -1263,8 +1281,12 @@ static uintptr_t TestCameraCandidateInstance(RemoteCall *remoteCall,
             entity.footX = footSX;
             entity.footY = footSY;
 
-            CGFloat boxHeight = fabs(footSY - headSY);
-            CGFloat boxWidth = boxHeight * 0.6;
+            CGFloat boxHeight =
+                std::min(std::max((CGFloat)fabs(footSY - headSY), (CGFloat)18.0),
+                         (CGFloat)320.0);
+            CGFloat boxWidth =
+                std::min(std::max(boxHeight * 0.6, (CGFloat)12.0),
+                         (CGFloat)220.0);
             CGFloat camH = (CGFloat)self.cameraHeight;
             if (camH < 1.0)
                 camH = 1.0;
