@@ -307,33 +307,34 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
         return NO;
     }
 
-    RemoteObjectRef application = [self callOnMain:uiApplicationClass
-                                          selector:"sharedApplication"];
+    RemoteObjectRef application = [self call:uiApplicationClass
+                                    selector:"sharedApplication"];
     if (!application) {
-        LOG(@"[RemoteWebViewOverlay] UIApplication == NULL");
+        ds_log_msg("[SB] 1a fail: application=0");
         return NO;
     }
 
     RemoteObjectRef connectedScenes = [self callOnMain:application
                                               selector:"connectedScenes"];
     if (!connectedScenes) {
-        LOG(@"[RemoteWebViewOverlay] connectedScenes == NULL");
+        ds_log_msg("[SB] 1a fail: connectedScenes=0");
         return NO;
     }
 
-    RemoteObjectRef scenes = [self callOnMain:connectedScenes
-                                     selector:"allObjects"];
+    RemoteObjectRef scenes = [self call:connectedScenes
+                               selector:"allObjects"];
     if (!scenes) {
-        LOG(@"[RemoteWebViewOverlay] scenes == NULL");
+        ds_log_msg("[SB] 1a fail: scenes=0");
         return NO;
     }
 
-    NSUInteger sceneCount = (NSUInteger)[self callOnMain:scenes selector:"count"];
+    NSUInteger sceneCount = (NSUInteger)[self call:scenes selector:"count"];
     LOG(@"[RemoteWebViewOverlay] sceneCount = %lu", (unsigned long)sceneCount);
     if (self.springBoardMode) {
-        char msg[96];
-        snprintf(msg, sizeof(msg), "[SB] 1b: sceneCount=%lu",
-                 (unsigned long)sceneCount);
+        char msg[128];
+        snprintf(msg, sizeof(msg),
+                 "[SB] 1b: app=0x%llx conn=0x%llx cnt=%lu",
+                 application, connectedScenes, (unsigned long)sceneCount);
         ds_log_msg(msg);
     }
 
@@ -342,10 +343,8 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
         return NO;
 
     for (NSUInteger i = 0; i < sceneCount; i++) {
-        const void *idxP[] = {&i};
-        size_t idxS[] = {sizeof(i)};
-        RemoteObjectRef scene = remote_msg_on_main_thread(
-            self.remoteCall, scenes, objectAtIndexSEL, idxP, idxS, 1);
+        RemoteObjectRef scene =
+            remote_msg(self.remoteCall, scenes, objectAtIndexSEL, i, 0, 0, 0);
         if (!scene)
             continue;
 
@@ -353,8 +352,13 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
             RemoteObjectRef windows = [self callOnMain:scene
                                               selector:"windows"];
             NSUInteger windowCount =
-                windows ? (NSUInteger)[self callOnMain:windows selector:"count"]
-                        : 0;
+                windows ? (NSUInteger)[self call:windows selector:"count"] : 0;
+            {
+                char msg[96];
+                snprintf(msg, sizeof(msg), "[SB] 1c: scene[%lu]=0x%llx winCnt=%lu",
+                         (unsigned long)i, scene, (unsigned long)windowCount);
+                ds_log_msg(msg);
+            }
             if (windowCount == 0 && sceneCount > 1)
                 continue;
 
