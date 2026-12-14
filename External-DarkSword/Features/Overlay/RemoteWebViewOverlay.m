@@ -314,6 +314,108 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
         return NO;
     }
 
+    if (self.springBoardMode) {
+        RemoteObjectRef uiWindowClass = [self getClass:"UIWindow"];
+        RemoteObjectRef refWin =
+            [self callOnMain:application selector:"statusBarWindow"];
+        if (!refWin) {
+            refWin = [self callOnMain:application selector:"keyWindow"];
+        }
+        if (!refWin && uiWindowClass) {
+            refWin =
+                [self callOnMain:uiWindowClass selector:"_applicationKeyWindow"];
+        }
+        self.targetScene =
+            refWin ? [self callOnMain:refWin selector:"windowScene"] : 0;
+
+        CGRect screenBounds = CGRectMake(0, 0, kWidth, kHeight);
+        RemoteObjectRef uiScreenClass = [self getClass:"UIScreen"];
+        RemoteObjectRef screen =
+            uiScreenClass ? [self call:uiScreenClass selector:"mainScreen"] : 0;
+        uint64_t boundsSEL = [self getSelector:"bounds"];
+        if (screen && boundsSEL) {
+            screenBounds = remote_getCGRect(self.remoteCall, screen, boundsSEL);
+        }
+        if (screenBounds.size.width <= 0 || screenBounds.size.height <= 0) {
+            screenBounds = CGRectMake(0, 0, kWidth, kHeight);
+        }
+
+        {
+            char msg[160];
+            snprintf(msg, sizeof(msg),
+                     "[SB] 1b: refWin=0x%llx scene=0x%llx scr=%.0fx%.0f",
+                     refWin, self.targetScene, screenBounds.size.width,
+                     screenBounds.size.height);
+            ds_log_msg(msg);
+        }
+
+        self.portraitWidth = screenBounds.size.width;
+        self.portraitHeight = screenBounds.size.height;
+        self.needsLandscapeRotation =
+            (screenBounds.size.width < screenBounds.size.height);
+        self.cachedScreenWidth =
+            MAX(screenBounds.size.width, screenBounds.size.height);
+        self.cachedScreenHeight =
+            MIN(screenBounds.size.width, screenBounds.size.height);
+
+        CGRect fullBounds =
+            CGRectMake(0, 0, self.cachedScreenWidth, self.cachedScreenHeight);
+        CGPoint fullCenter =
+            CGPointMake(self.portraitWidth * 0.5, self.portraitHeight * 0.5);
+        self.window =
+            [self createSpringBoardWindowWithBounds:fullBounds
+                                             center:fullCenter
+                                        windowLevel:2000.0
+                                        interactive:NO
+                                             hidden:NO
+                                    rotateLandscape:self.needsLandscapeRotation];
+        if (!self.window && refWin) {
+            ds_log_msg("[SB] 2d: fallback attach to refWin");
+            self.window = refWin;
+            if (self.needsLandscapeRotation) {
+                RemoteObjectRef container =
+                    [self createRemoteUIViewWithFrame:fullBounds];
+                if (container) {
+                    [self makeWebViewTransparent:container];
+                    [self setView:container boolValue:NO selector:"setHidden:"];
+                    uint64_t setCenterSEL = [self getSelector:"setCenter:"];
+                    if (setCenterSEL) {
+                        const void *p[] = {&fullCenter};
+                        size_t s[] = {sizeof(fullCenter)};
+                        remote_msg_on_main_thread(self.remoteCall, container,
+                                                  setCenterSEL, p, s, 1);
+                    }
+                    uint64_t setTransformSEL =
+                        [self getSelector:"setTransform:"];
+                    if (setTransformSEL) {
+                        CGAffineTransform t =
+                            CGAffineTransformMakeRotation(M_PI_2);
+                        const void *p[] = {&t};
+                        size_t s[] = {sizeof(t)};
+                        remote_msg_on_main_thread(self.remoteCall, container,
+                                                  setTransformSEL, p, s, 1);
+                    }
+                    uint64_t addSubSEL = [self getSelector:"addSubview:"];
+                    if (addSubSEL) {
+                        const void *p[] = {&container};
+                        size_t s[] = {sizeof(container)};
+                        remote_msg_on_main_thread(self.remoteCall, refWin,
+                                                  addSubSEL, p, s, 1);
+                    }
+                    self.parentView = container;
+                }
+            }
+        }
+        if (self.window) {
+            char msg[128];
+            snprintf(msg, sizeof(msg), "[SB] 2e: window=0x%llx parent=0x%llx",
+                     self.window, self.parentView);
+            ds_log_msg(msg);
+            return YES;
+        }
+        return NO;
+    }
+
     RemoteObjectRef connectedScenes = [self callOnMain:application
                                               selector:"connectedScenes"];
     if (!connectedScenes) {
@@ -1242,31 +1344,24 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
     [self.nativeLabels removeAllObjects];
     [self.nativeSlotVisible removeAllObjects];
 
-    RemoteObjectRef clearColor = [self remoteColorWithR:0 g:0 b:0 a:0];
+    RemoteObjectRef uiColorClass = [self getClass:"UIColor"];
+    RemoteObjectRef clearColor =
+        uiColorClass ? [self call:uiColorClass selector:"clearColor"] : 0;
     RemoteObjectRef greenColor =
-        [self remoteColorWithR:0.25 g:0.95 b:0.45 a:0.95];
-    RemoteObjectRef hpBgColor = [self remoteColorWithR:0.0 g:0.0 b:0.0 a:0.65];
-    RemoteObjectRef whiteColor = [self remoteColorWithR:1.0 g:1.0 b:1.0 a:0.95];
+        uiColorClass ? [self call:uiColorClass selector:"greenColor"] : 0;
+    RemoteObjectRef hpBgColor =
+        uiColorClass ? [self call:uiColorClass selector:"blackColor"] : 0;
+    RemoteObjectRef whiteColor =
+        uiColorClass ? [self call:uiColorClass selector:"whiteColor"] : 0;
     RemoteObjectRef greenCG =
         greenColor ? [self call:greenColor selector:"CGColor"] : 0;
 
-    RemoteObjectRef uiFontClass = [self getClass:"UIFont"];
-    uint64_t boldFontSEL = [self getSelector:"boldSystemFontOfSize:"];
-    RemoteObjectRef labelFont = 0;
-    if (uiFontClass && boldFontSEL) {
-        CGFloat fontSize = 11.0;
-        const void *p[] = {&fontSize};
-        size_t s[] = {sizeof(fontSize)};
-        labelFont = remote_msg_on_main_thread(self.remoteCall, uiFontClass,
-                                              boldFontSEL, p, s, 1);
-    }
-
     uint64_t addSubviewSEL = [self getSelector:"addSubview:"];
     uint64_t setBgSEL = [self getSelector:"setBackgroundColor:"];
+    uint64_t setAlphaSEL = [self getSelector:"setAlpha:"];
     uint64_t setBorderWSEL = [self getSelector:"setBorderWidth:"];
     uint64_t setBorderCSEL = [self getSelector:"setBorderColor:"];
     uint64_t setTextColorSEL = [self getSelector:"setTextColor:"];
-    uint64_t setFontSEL = [self getSelector:"setFont:"];
     uint64_t setAlignSEL = [self getSelector:"setTextAlignment:"];
     if (!addSubviewSEL)
         return NO;
@@ -1307,6 +1402,13 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
             const void *p[] = {&hpBgColor};
             size_t s[] = {sizeof(hpBgColor)};
             remote_msg_on_main_thread(self.remoteCall, hpBg, setBgSEL, p, s, 1);
+            if (setAlphaSEL) {
+                CGFloat alpha = 0.65;
+                const void *ap[] = {&alpha};
+                size_t as[] = {sizeof(alpha)};
+                remote_msg_on_main_thread(self.remoteCall, hpBg, setAlphaSEL,
+                                          ap, as, 1);
+            }
         }
         if (greenColor && setBgSEL) {
             const void *p[] = {&greenColor};
@@ -1319,12 +1421,6 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
             size_t s[] = {sizeof(whiteColor)};
             remote_msg_on_main_thread(self.remoteCall, label, setTextColorSEL,
                                       p, s, 1);
-        }
-        if (labelFont && setFontSEL) {
-            const void *p[] = {&labelFont};
-            size_t s[] = {sizeof(labelFont)};
-            remote_msg_on_main_thread(self.remoteCall, label, setFontSEL, p, s,
-                                      1);
         }
         if (setAlignSEL) {
             NSInteger align = NSTextAlignmentCenter;
@@ -1445,6 +1541,7 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
                 size_t s[] = {sizeof(rStr)};
                 remote_msg_on_main_thread(self.remoteCall, label, setTextSEL, p,
                                           s, 1);
+                [self call:rStr selector:"release"];
             }
             [self setFrame:CGRectMake(bx + bw * 0.5 - 70.0, by - 22.0, 140.0,
                                       14.0)
