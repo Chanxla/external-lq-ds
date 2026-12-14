@@ -16,7 +16,6 @@
 #import <sys/socket.h>
 #import <unistd.h>
 
-static const uint16_t kOverlayWebSocketDefaultPort = 17391;
 static NSString *const kOverlayWebSocketGUID =
     @"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
@@ -50,7 +49,7 @@ static NSString *const kOverlayWebSocketGUID =
         _clients = [NSMutableSet set];
         _clientsLock = [NSLock new];
         _writeLock = [NSLock new];
-        _ioQueue = dispatch_queue_create("com.darksword.overlay.websocket",
+        _ioQueue = dispatch_queue_create("com.sysdiag.overlay.ws",
                                          DISPATCH_QUEUE_CONCURRENT);
     }
     return self;
@@ -68,12 +67,8 @@ static NSString *const kOverlayWebSocketGUID =
         if (self.running && self.listenFD >= 0)
             return YES;
 
-        for (uint16_t port = kOverlayWebSocketDefaultPort;
-             port < kOverlayWebSocketDefaultPort + 20; port++) {
-            int fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-            if (fd < 0)
-                continue;
-
+        int fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (fd >= 0) {
             int yes = 1;
             setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
 #ifdef SO_NOSIGPIPE
@@ -84,21 +79,24 @@ static NSString *const kOverlayWebSocketGUID =
             struct sockaddr_in addr = {};
             addr.sin_len = sizeof(addr);
             addr.sin_family = AF_INET;
-            addr.sin_addr.s_addr = self.allowRemoteClients
-                                       ? htonl(INADDR_ANY)
-                                       : htonl(INADDR_LOOPBACK);
-            addr.sin_port = htons(port);
+            addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            addr.sin_port = htons(0);
 
             if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0 &&
                 listen(fd, 4) == 0) {
-                self.listenFD = fd;
-                self.port = port;
-                self.running = YES;
-                [self startAcceptLoop];
-                LOG(@"[OverlayWS] Listening on ws://%@:%u",
-                    self.allowRemoteClients ? @"0.0.0.0" : @"127.0.0.1",
-                    self.port);
-                return YES;
+                struct sockaddr_in boundAddr = {};
+                socklen_t boundLen = sizeof(boundAddr);
+                if (getsockname(fd, (struct sockaddr *)&boundAddr,
+                                &boundLen) == 0 &&
+                    boundAddr.sin_port != 0) {
+                    self.listenFD = fd;
+                    self.port = ntohs(boundAddr.sin_port);
+                    self.running = YES;
+                    [self startAcceptLoop];
+                    LOG(@"[OverlayWS] Listening on ws://127.0.0.1:%u",
+                        self.port);
+                    return YES;
+                }
             }
 
             close(fd);

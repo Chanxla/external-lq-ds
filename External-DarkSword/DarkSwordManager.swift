@@ -168,7 +168,7 @@ final class DarkSwordManager: ObservableObject {
         static let aovShowsDistance = true
         static let aovCameraHeight = 1.0
         static let aovReadOnlySafeMode = true
-        static let aovPureExternalMode = true
+        static let aovPureExternalMode = false
     }
 
     private static let aovCameraHeightMinValue: Double = 1
@@ -329,31 +329,17 @@ final class DarkSwordManager: ObservableObject {
             syncAoVESPOptions()
         }
     }
-    @Published var aovReadOnlySafeMode = AppUserDefaults.bool(
-        forKey: DefaultsKey.aovReadOnlySafeMode,
-        fallbackValue: DefaultsFallback.aovReadOnlySafeMode
-    ) {
+    @Published var aovReadOnlySafeMode = true {
         didSet {
-            AppUserDefaults.setBool(
-                aovReadOnlySafeMode,
-                forKey: DefaultsKey.aovReadOnlySafeMode
-            )
-            if aovReadOnlySafeMode {
-                if aovHackMapEnabled { aovHackMapEnabled = false }
-                if abs(aovCameraHeight - 1.0) > 0.001 { aovCameraHeight = 1.0 }
-            }
+            if !aovReadOnlySafeMode { aovReadOnlySafeMode = true }
+            if aovHackMapEnabled { aovHackMapEnabled = false }
+            if abs(aovCameraHeight - 1.0) > 0.001 { aovCameraHeight = 1.0 }
             syncAoVESPOptions()
         }
     }
-    @Published var aovPureExternalMode = AppUserDefaults.bool(
-        forKey: DefaultsKey.aovPureExternalMode,
-        fallbackValue: DefaultsFallback.aovPureExternalMode
-    ) {
+    @Published var aovPureExternalMode = false {
         didSet {
-            AppUserDefaults.setBool(
-                aovPureExternalMode,
-                forKey: DefaultsKey.aovPureExternalMode
-            )
+            if aovPureExternalMode { aovPureExternalMode = false }
             syncAoVESPOptions()
         }
     }
@@ -847,16 +833,16 @@ final class DarkSwordManager: ObservableObject {
 
     private func syncAoVESPOptions() {
         guard let aovManager else { return }
-        aovManager.readOnlySafeMode = aovReadOnlySafeMode
-        aovManager.pureExternalMode = aovPureExternalMode
+        aovManager.readOnlySafeMode = true
+        aovManager.pureExternalMode = false
         aovManager.isESPEnabled = aovESPEnabled
-        aovManager.isHackMapEnabled = aovReadOnlySafeMode ? false : aovHackMapEnabled
+        aovManager.isHackMapEnabled = false
         aovManager.showsLine = aovShowsLine
         aovManager.showsBox = aovShowsBox
         aovManager.showsHealth = aovShowsHealth
         aovManager.showsName = aovShowsName
         aovManager.showsDistance = aovShowsDistance
-        aovManager.cameraHeight = aovReadOnlySafeMode ? -1.0 : aovCameraHeight
+        aovManager.cameraHeight = -1.0
         if !aovESPEnabled {
             aovManager.clearOverlayTargets()
         }

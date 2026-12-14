@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDisplayName</key>
-	<string>Mod DarkSword</string>
+	<string>SysDiag Monitor</string>
 	<key>CFBundleExecutable</key>
 	<string>External_DarkSword</string>
 	<key>CFBundleIcons</key>
@@ -38,7 +38,7 @@
 		</dict>
 	</dict>
 	<key>CFBundleIdentifier</key>
-	<string>com.letiendat.External-DarkSword</string>
+	<string>com.sysdiag.monitor</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundlePackageType</key>

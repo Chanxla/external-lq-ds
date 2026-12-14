@@ -69,7 +69,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, assign) NSTimeInterval nextBattlePollTime;
 @property(nonatomic, assign) NSTimeInterval nextHackMapApplyTime;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *hackMapMarkers;
-@property(nonatomic, strong) RemoteWebViewOverlay *remoteWebViewOverlay;
+@property(nonatomic, strong, nullable) RemoteWebViewOverlay *remoteWebViewOverlay;
 
 - (void)notifyCameraHeightChangedWithRemoteCall:(RemoteCall *)remoteCall
                                    cameraSystem:(uintptr_t)cameraSystem;
@@ -109,7 +109,7 @@ static constexpr int kMaxHackMapWorldActors = 128;
         _isESPEnabled = YES;
         _isHackMapEnabled = NO;
         _readOnlySafeMode = YES;
-        _pureExternalMode = YES;
+        _pureExternalMode = NO;
         _showsLine = YES;
         _showsBox = YES;
         _showsHealth = YES;
@@ -165,7 +165,7 @@ static constexpr int kMaxHackMapWorldActors = 128;
                   if (self.pureExternalMode) {
                       OverlayWebSocketServer *ws =
                           [OverlayWebSocketServer sharedServer];
-                      ws.allowRemoteClients = YES;
+                      ws.allowRemoteClients = NO;
                       (void)[ws start];
                   } else if (!self.remoteWebViewOverlay.isOverlayReady) {
                       RemoteCall *overlayCall = self.overlayRemoteCall;
@@ -185,17 +185,13 @@ static constexpr int kMaxHackMapWorldActors = 128;
                       } else {
                           OverlayWebSocketServer *ws =
                               [OverlayWebSocketServer sharedServer];
-                          ws.allowRemoteClients = YES;
+                          ws.allowRemoteClients = NO;
                           (void)[ws start];
                       }
                   }
 
                   if (self.isESPEnabled) {
                       [self updateSnapshot:self.remoteCall];
-                  }
-                  if (!self.readOnlySafeMode) {
-                      [self updateCameraHeight:self.remoteCall];
-                      [self updateHackMapWithRemoteCall:self.remoteCall];
                   }
               }
           }
@@ -264,7 +260,12 @@ static constexpr int kMaxHackMapWorldActors = 128;
 }
 
 - (void)updateCameraHeight:(RemoteCall *)remoteCall {
-    if (self.readOnlySafeMode) {
+    (void)remoteCall;
+    return;
+}
+
+- (void)updateCameraHeightDisabled:(RemoteCall *)remoteCall {
+    if (YES) {
         return;
     }
     [self refreshCameraBattleActivityIfNeededForRemoteCall:remoteCall];
@@ -385,6 +386,9 @@ static constexpr int kMaxHackMapWorldActors = 128;
         return;
     }
 
+    if (YES) {
+        return;
+    }
     if (!self.isHackMapEnabled) {
         [self restoreHackMapMarkersWithRemoteCall:remoteCall];
         return;

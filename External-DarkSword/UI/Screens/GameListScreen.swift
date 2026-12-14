@@ -61,42 +61,18 @@ struct GameListScreen: View {
                 .padding(.horizontal, 18)
 
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Safe Mode & Overlay")
+                    Text("Kernel Read-Only ESP")
                         .font(.system(size: 14, weight: .bold))
                         .foregroundColor(palette.primaryText)
 
-                    Toggle(isOn: $manager.aovReadOnlySafeMode) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Read-Only ESP (Khóa ghi RAM)")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(palette.primaryText)
-                            Text("Tắt HackMap & Cam cao — chỉ đọc bộ nhớ")
-                                .font(.system(size: 11))
-                                .foregroundColor(palette.secondaryText)
-                        }
-                    }
-
-                    Toggle(isOn: $manager.aovPureExternalMode) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Pure External (0 WKWebView trong game)")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(palette.primaryText)
-                            Text("Bật: WebSocket thuần (:17391) • Tắt: WKWebView bọc UITextField chống chụp")
-                                .font(.system(size: 11))
-                                .foregroundColor(palette.secondaryText)
-                        }
-                    }
+                    Text("Chỉ đọc RAM qua kernel • SpringBoard Overlay (127.0.0.1 random port)")
+                        .font(.system(size: 11))
+                        .foregroundColor(palette.secondaryText)
 
                     Toggle(isOn: $manager.aovESPEnabled) {
                         Text("ESP Overlay")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(palette.primaryText)
-                    }
-
-                    if manager.aovPureExternalMode {
-                        Text("WebSocket: ws://<iPhone-IP>:\(OverlayWebSocketServer.shared().port == 0 ? 17391 : Int(OverlayWebSocketServer.shared().port)) • Clients: \(manager.overlaySocketClientCount)")
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(palette.secondaryText)
                     }
                 }
                 .padding(14)

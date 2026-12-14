@@ -1483,7 +1483,7 @@ replace_entry:
 
 // bool remote_write(uint64_t dst, const void *src, uint64_t size)
 - (BOOL)remote_write:(uint64_t)dst from:(const void *)src size:(uint64_t)size {
-    if (!src || !dst || !size)
+    if (_kernelOnly || !src || !dst || !size)
         return false;
     NSRecursiveLock *lock = [self executionLock];
     [lock lock];
