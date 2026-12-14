@@ -16,13 +16,17 @@ typedef uint64_t RemoteObjectRef;
 @interface RemoteWebViewOverlay : NSObject
 
 @property(nonatomic, assign, readonly) RemoteCall *remoteCall;
+@property(nonatomic, assign, readonly) BOOL springBoardMode;
 @property(nonatomic, assign, readonly) RemoteObjectRef window;
 @property(nonatomic, assign, readonly) CGFloat cachedScreenWidth;
 @property(nonatomic, assign, readonly) CGFloat cachedScreenHeight;
 @property(nonatomic, assign, readonly) BOOL isOverlayReady;
 
 - (instancetype)initWithRemoteCall:(RemoteCall *)remoteCall;
+- (instancetype)initWithRemoteCall:(RemoteCall *)remoteCall
+                   springBoardMode:(BOOL)springBoardMode;
 - (BOOL)setupBaseOverlay;
+- (void)teardownOverlay;
 - (BOOL)updateOverlayTargets:(NSArray<NSDictionary *> *)targets;
 - (BOOL)clearTargets;
 - (void)setOverlayMenuVisible:(BOOL)visible;

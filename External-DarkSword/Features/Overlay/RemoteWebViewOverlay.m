@@ -35,7 +35,14 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
 @interface RemoteWebViewOverlay ()
 
 @property(nonatomic, assign, readwrite) RemoteCall *remoteCall;
+@property(nonatomic, assign, readwrite) BOOL springBoardMode;
 @property(nonatomic, assign, readwrite) RemoteObjectRef window;
+@property(nonatomic, assign, readwrite) RemoteObjectRef fabWindow;
+@property(nonatomic, assign, readwrite) RemoteObjectRef menuWindow;
+@property(nonatomic, assign, readwrite) RemoteObjectRef targetScene;
+@property(nonatomic, assign, readwrite) BOOL needsLandscapeRotation;
+@property(nonatomic, assign, readwrite) CGFloat portraitWidth;
+@property(nonatomic, assign, readwrite) CGFloat portraitHeight;
 @property(nonatomic, assign, readwrite) RemoteObjectRef parentView;
 @property(nonatomic, assign) RemoteObjectRef espShieldField;
 @property(nonatomic, assign) RemoteObjectRef menuShieldField;
@@ -58,10 +65,22 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
 #pragma mark - Init
 
 - (instancetype)initWithRemoteCall:(RemoteCall *)remoteCall {
+    return [self initWithRemoteCall:remoteCall springBoardMode:NO];
+}
+
+- (instancetype)initWithRemoteCall:(RemoteCall *)remoteCall
+                   springBoardMode:(BOOL)springBoardMode {
     self = [super init];
     if (self) {
         _remoteCall = remoteCall;
+        _springBoardMode = springBoardMode;
         _window = 0;
+        _fabWindow = 0;
+        _menuWindow = 0;
+        _targetScene = 0;
+        _needsLandscapeRotation = NO;
+        _portraitWidth = 0;
+        _portraitHeight = 0;
         _parentView = 0;
         _espShieldField = 0;
         _menuShieldField = 0;
@@ -111,10 +130,145 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
     return remote_msg(self.remoteCall, receiver, sel, argument, 0, 0, 0);
 }
 
+- (RemoteObjectRef)createSpringBoardWindowWithBounds:(CGRect)bounds
+                                              center:(CGPoint)center
+                                         windowLevel:(CGFloat)windowLevel
+                                         interactive:(BOOL)interactive
+                                              hidden:(BOOL)hidden
+                                     rotateLandscape:(BOOL)rotateLandscape {
+    RemoteObjectRef uiWindowClass = [self getClass:"UIWindow"];
+    if (!uiWindowClass)
+        return 0;
+
+    RemoteObjectRef win = [self call:uiWindowClass selector:"alloc"];
+    if (!win)
+        return 0;
+
+    if (self.targetScene) {
+        uint64_t initSceneSEL = [self getSelector:"initWithWindowScene:"];
+        if (initSceneSEL) {
+            RemoteObjectRef scene = self.targetScene;
+            const void *p[] = {&scene};
+            size_t s[] = {sizeof(scene)};
+            win = remote_msg_on_main_thread(self.remoteCall, win, initSceneSEL,
+                                            p, s, 1);
+        } else {
+            win = 0;
+        }
+    } else {
+        uint64_t initFrameSEL = [self getSelector:"initWithFrame:"];
+        if (initFrameSEL) {
+            CGRect frame = CGRectMake(center.x - bounds.size.width * 0.5,
+                                      center.y - bounds.size.height * 0.5,
+                                      bounds.size.width, bounds.size.height);
+            const void *p[] = {&frame};
+            size_t s[] = {sizeof(frame)};
+            win = remote_msg_on_main_thread(self.remoteCall, win, initFrameSEL,
+                                            p, s, 1);
+        } else {
+            win = 0;
+        }
+    }
+    if (!win)
+        return 0;
+
+    RemoteObjectRef vcClass = [self getClass:"UIViewController"];
+    if (vcClass) {
+        RemoteObjectRef vc = [self call:vcClass selector:"alloc"];
+        vc = vc ? [self call:vc selector:"init"] : 0;
+        if (vc) {
+            uint64_t setVcSEL = [self getSelector:"setRootViewController:"];
+            if (setVcSEL) {
+                const void *p[] = {&vc};
+                size_t s[] = {sizeof(vc)};
+                remote_msg_on_main_thread(self.remoteCall, win, setVcSEL, p, s,
+                                          1);
+            }
+            RemoteObjectRef vcView = [self call:vc selector:"view"];
+            if (vcView) {
+                [self makeWebViewTransparent:vcView];
+                [self setView:vcView
+                    boolValue:NO
+                     selector:"setUserInteractionEnabled:"];
+            }
+        }
+    }
+
+    uint64_t setBoundsSEL = [self getSelector:"setBounds:"];
+    if (setBoundsSEL) {
+        const void *p[] = {&bounds};
+        size_t s[] = {sizeof(bounds)};
+        remote_msg_on_main_thread(self.remoteCall, win, setBoundsSEL, p, s, 1);
+    }
+
+    uint64_t setCenterSEL = [self getSelector:"setCenter:"];
+    if (setCenterSEL) {
+        const void *p[] = {&center};
+        size_t s[] = {sizeof(center)};
+        remote_msg_on_main_thread(self.remoteCall, win, setCenterSEL, p, s, 1);
+    }
+
+    if (rotateLandscape) {
+        uint64_t setTransformSEL = [self getSelector:"setTransform:"];
+        if (setTransformSEL) {
+            CGAffineTransform t = CGAffineTransformMakeRotation(M_PI_2);
+            const void *p[] = {&t};
+            size_t s[] = {sizeof(t)};
+            remote_msg_on_main_thread(self.remoteCall, win, setTransformSEL, p,
+                                      s, 1);
+        }
+    }
+
+    uint64_t setLevelSEL = [self getSelector:"setWindowLevel:"];
+    if (setLevelSEL) {
+        const void *p[] = {&windowLevel};
+        size_t s[] = {sizeof(windowLevel)};
+        remote_msg_on_main_thread(self.remoteCall, win, setLevelSEL, p, s, 1);
+    }
+
+    [self makeWebViewTransparent:win];
+    [self setView:win boolValue:NO selector:"setOpaque:"];
+    [self setView:win
+        boolValue:interactive
+         selector:"setUserInteractionEnabled:"];
+    [self setView:win boolValue:hidden selector:"setHidden:"];
+    return win;
+}
+
+- (void)positionSpringBoardFabWindowForLandscapeFrame:(CGRect)lf {
+    if (!self.fabWindow)
+        return;
+
+    CGRect bounds = CGRectMake(0, 0, lf.size.width, lf.size.height);
+    CGPoint center = self.needsLandscapeRotation
+                         ? CGPointMake(self.portraitWidth -
+                                           (lf.origin.y + lf.size.height * 0.5),
+                                       lf.origin.x + lf.size.width * 0.5)
+                         : CGPointMake(lf.origin.x + lf.size.width * 0.5,
+                                       lf.origin.y + lf.size.height * 0.5);
+
+    uint64_t setBoundsSEL = [self getSelector:"setBounds:"];
+    if (setBoundsSEL) {
+        const void *p[] = {&bounds};
+        size_t s[] = {sizeof(bounds)};
+        remote_msg_on_main_thread(self.remoteCall, self.fabWindow,
+                                  setBoundsSEL, p, s, 1);
+    }
+
+    uint64_t setCenterSEL = [self getSelector:"setCenter:"];
+    if (setCenterSEL) {
+        const void *p[] = {&center};
+        size_t s[] = {sizeof(center)};
+        remote_msg_on_main_thread(self.remoteCall, self.fabWindow,
+                                  setCenterSEL, p, s, 1);
+    }
+}
+
 #pragma mark - Find UIWindow
 
 - (BOOL)findTargetWindow {
-    LOG(@"[RemoteWebViewOverlay] Finding target UIWindow...");
+    LOG(@"[RemoteWebViewOverlay] Finding target UIWindow (springBoard=%d)...",
+        self.springBoardMode ? 1 : 0);
 
     RemoteObjectRef uiApplicationClass = [self getClass:"UIApplication"];
     if (!uiApplicationClass) {
@@ -154,6 +308,56 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
             remote_msg(self.remoteCall, scenes, objectAtIndexSEL, i, 0, 0, 0);
         if (!scene)
             continue;
+
+        if (self.springBoardMode) {
+            RemoteObjectRef windows = [self call:scene selector:"windows"];
+            NSUInteger windowCount =
+                windows ? (NSUInteger)[self call:windows selector:"count"] : 0;
+            if (windowCount == 0 && sceneCount > 1)
+                continue;
+
+            self.targetScene = scene;
+            CGRect screenBounds = CGRectMake(0, 0, kWidth, kHeight);
+            RemoteObjectRef screen = [self call:scene selector:"screen"];
+            uint64_t boundsSEL = [self getSelector:"bounds"];
+            if (screen && boundsSEL) {
+                screenBounds =
+                    remote_getCGRect(self.remoteCall, screen, boundsSEL);
+            }
+            if (screenBounds.size.width <= 0 || screenBounds.size.height <= 0) {
+                screenBounds = CGRectMake(0, 0, kWidth, kHeight);
+            }
+
+            self.portraitWidth = screenBounds.size.width;
+            self.portraitHeight = screenBounds.size.height;
+            self.needsLandscapeRotation =
+                (screenBounds.size.width < screenBounds.size.height);
+            self.cachedScreenWidth =
+                MAX(screenBounds.size.width, screenBounds.size.height);
+            self.cachedScreenHeight =
+                MIN(screenBounds.size.width, screenBounds.size.height);
+
+            CGRect fullBounds = CGRectMake(0, 0, self.cachedScreenWidth,
+                                           self.cachedScreenHeight);
+            CGPoint fullCenter = CGPointMake(self.portraitWidth * 0.5,
+                                             self.portraitHeight * 0.5);
+            self.window = [self
+                createSpringBoardWindowWithBounds:fullBounds
+                                           center:fullCenter
+                                      windowLevel:2000.0
+                                      interactive:NO
+                                           hidden:NO
+                                  rotateLandscape:self.needsLandscapeRotation];
+            if (self.window) {
+                LOG(@"[RemoteWebViewOverlay] Created SpringBoard ESP UIWindow "
+                    @"= 0x%llx (%.0fx%.0f rot=%d)",
+                    self.window, self.cachedScreenWidth,
+                    self.cachedScreenHeight,
+                    self.needsLandscapeRotation ? 1 : 0);
+                return YES;
+            }
+            continue;
+        }
 
         RemoteObjectRef windows = [self call:scene selector:"windows"];
         if (!windows)
@@ -454,6 +658,10 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
 }
 
 - (BOOL)refreshWindowBounds {
+    if (self.springBoardMode && self.cachedScreenWidth > 0.0 &&
+        self.cachedScreenHeight > 0.0) {
+        return YES;
+    }
     uint64_t selector = [self getSelector:"bounds"];
     if (!selector || !self.window)
         return NO;
@@ -534,19 +742,25 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
         return NO;
     }
 
-    uint64_t boundsSEL = [self getSelector:"bounds"];
-    if (boundsSEL && self.window) {
-        CGRect gameBounds =
-            remote_getCGRect(self.remoteCall, self.window, boundsSEL);
-        self.cachedScreenWidth = gameBounds.size.width;
-        self.cachedScreenHeight = gameBounds.size.height;
-        LOG(@"[RemoteWebViewOverlay] Game UIWindow bounds: %.0fx%.0f",
-            gameBounds.size.width, gameBounds.size.height);
-    } else {
-        self.cachedScreenWidth = kWidth;
-        self.cachedScreenHeight = kHeight;
-        LOG(@"[RemoteWebViewOverlay] Fallback UIScreen: %.0fx%.0f",
+    if (self.springBoardMode && self.cachedScreenWidth > 0 &&
+        self.cachedScreenHeight > 0) {
+        LOG(@"[RemoteWebViewOverlay] SpringBoard overlay bounds: %.0fx%.0f",
             self.cachedScreenWidth, self.cachedScreenHeight);
+    } else {
+        uint64_t boundsSEL = [self getSelector:"bounds"];
+        if (boundsSEL && self.window) {
+            CGRect gameBounds =
+                remote_getCGRect(self.remoteCall, self.window, boundsSEL);
+            self.cachedScreenWidth = gameBounds.size.width;
+            self.cachedScreenHeight = gameBounds.size.height;
+            LOG(@"[RemoteWebViewOverlay] Game UIWindow bounds: %.0fx%.0f",
+                gameBounds.size.width, gameBounds.size.height);
+        } else {
+            self.cachedScreenWidth = kWidth;
+            self.cachedScreenHeight = kHeight;
+            LOG(@"[RemoteWebViewOverlay] Fallback UIScreen: %.0fx%.0f",
+                self.cachedScreenWidth, self.cachedScreenHeight);
+        }
     }
 
     RemoteObjectRef wkConfigClass = [self getClass:"WKWebViewConfiguration"];
@@ -691,6 +905,25 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
                                       addSubviewSEL, p, s, 1);
         }
     }
+    RemoteObjectRef savedParent = self.parentView;
+    if (self.springBoardMode) {
+        CGPoint fullCenter = CGPointMake(self.portraitWidth * 0.5,
+                                         self.portraitHeight * 0.5);
+        self.menuWindow = [self
+            createSpringBoardWindowWithBounds:fullScreenFrame
+                                       center:fullCenter
+                                  windowLevel:2002.0
+                                  interactive:NO
+                                       hidden:YES
+                              rotateLandscape:self.needsLandscapeRotation];
+        if (!self.menuWindow) {
+            LOG(@"[RemoteWebViewOverlay] Failed to create SpringBoard menu "
+                @"UIWindow");
+            return NO;
+        }
+        self.parentView = self.menuWindow;
+    }
+
     RemoteObjectRef menuShield = 0;
     self.menuWebView = [self createWebViewWithResource:@"overlay_menu"
                                                  frame:fullScreenFrame
@@ -699,20 +932,44 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
                                        autoresizesView:YES
                                         outShieldField:&menuShield];
     self.menuShieldField = menuShield;
+    self.parentView = savedParent;
     if (!self.menuWebView) {
         LOG(@"[RemoteWebViewOverlay] Failed to create menu WebView");
         return NO;
     }
 
+    CGRect fabLocalFrame = [self floatButtonFrame];
+    if (self.springBoardMode) {
+        self.fabWindow = [self
+            createSpringBoardWindowWithBounds:CGRectMake(0, 0,
+                                                         fabLocalFrame.size.width,
+                                                         fabLocalFrame.size.height)
+                                       center:CGPointZero
+                                  windowLevel:2001.0
+                                  interactive:YES
+                                       hidden:NO
+                              rotateLandscape:self.needsLandscapeRotation];
+        if (!self.fabWindow) {
+            LOG(@"[RemoteWebViewOverlay] Failed to create SpringBoard FAB "
+                @"UIWindow");
+            return NO;
+        }
+        [self positionSpringBoardFabWindowForLandscapeFrame:fabLocalFrame];
+        self.parentView = self.fabWindow;
+        fabLocalFrame = CGRectMake(0, 0, fabLocalFrame.size.width,
+                                   fabLocalFrame.size.height);
+    }
+
     RemoteObjectRef fabShield = 0;
     self.floatButtonWebView =
         [self createWebViewWithResource:@"overlay_fab"
-                                  frame:[self floatButtonFrame]
+                                  frame:fabLocalFrame
                             interactive:YES
                                  hidden:NO
                         autoresizesView:NO
                          outShieldField:&fabShield];
     self.fabShieldField = fabShield;
+    self.parentView = savedParent;
     if (!self.floatButtonWebView) {
         LOG(@"[RemoteWebViewOverlay] Failed to create float button WebView");
         return NO;
@@ -738,6 +995,14 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
         return;
 
     @synchronized(self) {
+        if (self.menuWindow) {
+            [self setView:self.menuWindow
+                boolValue:!visible
+                 selector:"setHidden:"];
+            [self setView:self.menuWindow
+                boolValue:visible
+                 selector:"setUserInteractionEnabled:"];
+        }
         if (self.menuShieldField) {
             [self setView:self.menuShieldField
                 boolValue:!visible
@@ -786,8 +1051,13 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
         self.hasCustomFloatButtonPosition = YES;
         self.floatButtonXRatio = maxX > 0.0 ? x / maxX : 0.0;
         self.floatButtonYRatio = maxY > 0.0 ? y / maxY : 0.0;
-        [self setFrame:[self floatButtonFrame]
-               forView:(self.fabShieldField ?: self.floatButtonWebView)];
+        if (self.fabWindow) {
+            [self positionSpringBoardFabWindowForLandscapeFrame:
+                      [self floatButtonFrame]];
+        } else {
+            [self setFrame:[self floatButtonFrame]
+                   forView:(self.fabShieldField ?: self.floatButtonWebView)];
+        }
         [self broadcastOverlayLayout];
     }
 }
@@ -799,9 +1069,43 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
     @synchronized(self) {
         if (![self refreshWindowBounds])
             return;
-        [self setFrame:[self floatButtonFrame]
-               forView:(self.fabShieldField ?: self.floatButtonWebView)];
+        if (self.fabWindow) {
+            [self positionSpringBoardFabWindowForLandscapeFrame:
+                      [self floatButtonFrame]];
+        } else {
+            [self setFrame:[self floatButtonFrame]
+                   forView:(self.fabShieldField ?: self.floatButtonWebView)];
+        }
         [self broadcastOverlayLayout];
+    }
+}
+
+- (void)teardownOverlay {
+    @synchronized(self) {
+        if (self.menuWindow) {
+            [self setView:self.menuWindow boolValue:YES selector:"setHidden:"];
+            [self setView:self.menuWindow
+                boolValue:NO
+                 selector:"setUserInteractionEnabled:"];
+        }
+        if (self.fabWindow) {
+            [self setView:self.fabWindow boolValue:YES selector:"setHidden:"];
+            [self setView:self.fabWindow
+                boolValue:NO
+                 selector:"setUserInteractionEnabled:"];
+        }
+        if (self.springBoardMode && self.window) {
+            [self setView:self.window boolValue:YES selector:"setHidden:"];
+        }
+        self.isOverlayReady = NO;
+        self.menuVisible = NO;
+        self.webView = 0;
+        self.menuWebView = 0;
+        self.floatButtonWebView = 0;
+        self.window = 0;
+        self.fabWindow = 0;
+        self.menuWindow = 0;
+        self.parentView = 0;
     }
 }
 

@@ -95,10 +95,16 @@ static constexpr int kMaxHackMapWorldActors = 128;
 @implementation AoVManager
 
 - (instancetype)initWithRemoteCall:(RemoteCall *)remoteCall {
+    return [self initWithRemoteCall:remoteCall overlayRemoteCall:nil];
+}
+
+- (instancetype)initWithRemoteCall:(RemoteCall *)remoteCall
+                 overlayRemoteCall:(nullable RemoteCall *)overlayRemoteCall {
     self = [super init];
     if (self) {
         [[AoVHeroNameResolver sharedResolver] loadFromRemote];
         _remoteCall = remoteCall;
+        _overlayRemoteCall = overlayRemoteCall;
         _cameraHeight = -1.0f;
         _isESPEnabled = YES;
         _isHackMapEnabled = NO;
@@ -162,16 +168,25 @@ static constexpr int kMaxHackMapWorldActors = 128;
                       ws.allowRemoteClients = YES;
                       (void)[ws start];
                   } else if (!self.remoteWebViewOverlay.isOverlayReady) {
-                      if (!self.remoteWebViewOverlay) {
-                          self.remoteWebViewOverlay =
-                              [[RemoteWebViewOverlay alloc]
-                                  initWithRemoteCall:self.remoteCall];
-                      }
-                      if ([self.remoteWebViewOverlay setupBaseOverlay]) {
-                          LOG(@"[AoV] Capture-shielded WKWebView overlay setup done.");
+                      RemoteCall *overlayCall = self.overlayRemoteCall;
+                      if (overlayCall && !overlayCall.isKernelOnly) {
+                          if (!self.remoteWebViewOverlay) {
+                              self.remoteWebViewOverlay =
+                                  [[RemoteWebViewOverlay alloc]
+                                      initWithRemoteCall:overlayCall
+                                         springBoardMode:YES];
+                          }
+                          if ([self.remoteWebViewOverlay setupBaseOverlay]) {
+                              LOG(@"[AoV] SpringBoard full-screen overlay ready.");
+                          } else {
+                              LOG(@"[AoV] SpringBoard overlay setup failed, "
+                                  @"will retry.");
+                          }
                       } else {
-                          LOG(@"[AoV] WKWebView overlay setup failed, will "
-                              @"retry.");
+                          OverlayWebSocketServer *ws =
+                              [OverlayWebSocketServer sharedServer];
+                          ws.allowRemoteClients = YES;
+                          (void)[ws start];
                       }
                   }
 
@@ -208,6 +223,8 @@ static constexpr int kMaxHackMapWorldActors = 128;
 
 - (void)stopLoop {
     self.isRunning = NO;
+    [self.remoteWebViewOverlay teardownOverlay];
+    self.remoteWebViewOverlay = nil;
     @synchronized(self) {
         self.isCameraBattleActive = NO;
         self.cameraWorkGeneration++;

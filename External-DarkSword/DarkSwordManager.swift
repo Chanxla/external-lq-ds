@@ -408,6 +408,7 @@ final class DarkSwordManager: ObservableObject {
     }
 
     private var remoteCall: RemoteCall?
+    private var overlayRemoteCall: RemoteCall?
     private var aovManager: AoVManager?
     private let workerQueue = DispatchQueue(
         label: "external.darksword.worker",
@@ -458,6 +459,9 @@ final class DarkSwordManager: ObservableObject {
     deinit {
         if remoteCall != nil {
             _ = remoteCall?.destroy()
+        }
+        if overlayRemoteCall != nil {
+            _ = overlayRemoteCall?.destroy()
         }
     }
 
@@ -557,6 +561,10 @@ final class DarkSwordManager: ObservableObject {
         remoteError = ""
         connectedProcess = ""
         let mig = useMigFilterBypass
+        let wantSpringBoardOverlay = !aovPureExternalMode
+        let aovProcessName = aovProcess.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
         appendLog(
             kernelOnly
                 ? "Connecting kernel-only reader to \(process)..."
@@ -608,13 +616,24 @@ final class DarkSwordManager: ObservableObject {
             let error = RemoteCall.lastInitError() ?? ""
             let connected = instance != nil && error.isEmpty
 
+            let isAoVProcess = (process == aovProcessName)
+            var sbInstance: RemoteCall? = nil
+            var sbError: String = ""
+            if connected && isAoVProcess && wantSpringBoardOverlay {
+                sbInstance = RemoteCall(
+                    process: "SpringBoard",
+                    useMigFilterBypass: mig
+                )
+                sbError = RemoteCall.lastInitError() ?? ""
+                if sbInstance == nil || !sbError.isEmpty {
+                    _ = sbInstance?.destroy()
+                    sbInstance = nil
+                }
+            }
+
             DispatchQueue.main.async {
-                let isAoVProcess =
-                    process
-                    == self.aovProcess.trimmingCharacters(
-                        in: .whitespacesAndNewlines
-                    )
                 self.remoteCall = connected ? instance : nil
+                self.overlayRemoteCall = connected ? sbInstance : nil
                 self.remoteConnected = connected
                 self.connectedProcess = connected ? process : ""
                 self.remoteError =
@@ -625,7 +644,19 @@ final class DarkSwordManager: ObservableObject {
 
                 if connected {
                     if let instance, isAoVProcess {
-                        let manager = AoVManager(remoteCall: instance)
+                        if !self.aovPureExternalMode && sbInstance == nil {
+                            self.appendLog(
+                                "SpringBoard overlay init failed (\(sbError.isEmpty ? "nil" : sbError)); using WebSocket only."
+                            )
+                        } else if sbInstance != nil {
+                            self.appendLog(
+                                "SpringBoard overlay attached (kgvn remains kernel-only)."
+                            )
+                        }
+                        let manager = AoVManager(
+                            remoteCall: instance,
+                            overlayRemoteCall: sbInstance
+                        )
                         self.aovManager = manager
                         self.aovStatus = "Connected to \(process)"
                         self.isOpeningAoV = false
@@ -660,13 +691,16 @@ final class DarkSwordManager: ObservableObject {
         appendLog("Disconnecting RemoteCall...")
         aovManager?.stopLoop()
 
+        let sbCall = self.overlayRemoteCall
         workerQueue.async { [weak self] in
             guard let self else { return }
             usleep(50_000)
+            _ = sbCall?.destroy()
             let result = remoteCall.destroy()
             DispatchQueue.main.async {
                 self.aovManager = nil
                 self.remoteCall = nil
+                self.overlayRemoteCall = nil
                 self.remoteConnected = false
                 self.connectedProcess = ""
                 self.isOpeningAoV = false
@@ -807,7 +841,7 @@ final class DarkSwordManager: ObservableObject {
         aovStatus = "Connecting..."
         connectRemoteCall(
             processName: process,
-            kernelOnly: aovPureExternalMode
+            kernelOnly: true
         )
     }
 
@@ -874,13 +908,16 @@ final class DarkSwordManager: ObservableObject {
         )
         aovManager?.stopLoop()
 
+        let sbCall = self.overlayRemoteCall
         workerQueue.async { [weak self] in
             guard let self else { return }
             usleep(50_000)
+            _ = sbCall?.destroy()
             let result = remoteCall.destroy()
             DispatchQueue.main.async {
                 self.aovManager = nil
                 self.remoteCall = nil
+                self.overlayRemoteCall = nil
                 self.remoteConnected = false
                 self.connectedProcess = ""
                 self.appendLog("RemoteCall destroy result: \(result).")
