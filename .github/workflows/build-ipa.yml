@@ -41,10 +41,6 @@ jobs:
           export THEOS="$HOME/theos"
           export PATH="/opt/homebrew/bin:$THEOS/bin:$PATH"
           cd External-DarkSword
-          RAND_HEX=$(openssl rand -hex 4)
-          RAND_BUNDLE_ID="com.sysdiag.app${RAND_HEX}"
-          plutil -replace CFBundleIdentifier -string "$RAND_BUNDLE_ID" Resources/Info.plist
-          echo "Randomized CFBundleIdentifier: $RAND_BUNDLE_ID"
           make clean
           make THEOS="$THEOS" TARGET="iphone:clang:latest:16.0" FINALPACKAGE=1 -j$(sysctl -n hw.ncpu) package
           ls -lh packages/SysDiagMonitor.ipa

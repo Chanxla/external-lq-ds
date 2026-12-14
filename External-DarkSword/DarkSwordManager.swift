@@ -408,7 +408,7 @@ final class DarkSwordManager: ObservableObject {
 
     init() {
         DarkSwordManager.activeManager = self
-        appendLog("[Build] v1.0.6")
+        appendLog("[Build] v1.0.7")
         configureOverlaySocketCallbacks()
         ds_set_log_callback { message in
             guard let message else { return }
