@@ -10,6 +10,7 @@
 #import "../../../App/Notifications/AppNotifications.h"
 #import "../../../App/Support/helper.h"
 #import "../../../Core/utils.h"
+extern "C" void ds_log_msg(const char *message);
 #import "../../Overlay/OverlayWebSocketServer.h"
 #import "../../Overlay/RemoteWebViewOverlay.h"
 #import "../../Unity/VInt3.h"
