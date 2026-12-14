@@ -1548,7 +1548,6 @@ final class DarkSwordManager: ObservableObject {
     }
 
     private func appendLog(_ line: String) {
-        guard g_isDebug else { return }
         DispatchQueue.main.async {
             let trimmed = line.trimmingCharacters(in: .newlines)
             guard !trimmed.isEmpty else { return }

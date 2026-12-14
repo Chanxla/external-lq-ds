@@ -141,6 +141,17 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
     return remote_msg(self.remoteCall, receiver, sel, argument, 0, 0, 0);
 }
 
+- (RemoteObjectRef)callOnMain:(RemoteObjectRef)receiver
+                       selector:(const char *)selector {
+    if (!receiver)
+        return 0;
+    uint64_t sel = [self getSelector:selector];
+    if (!sel)
+        return 0;
+    return remote_msg_on_main_thread(self.remoteCall, receiver, sel, NULL,
+                                     NULL, 0);
+}
+
 - (RemoteObjectRef)createSpringBoardWindowWithBounds:(CGRect)bounds
                                               center:(CGPoint)center
                                          windowLevel:(CGFloat)windowLevel
@@ -151,7 +162,7 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
     if (!uiWindowClass)
         return 0;
 
-    RemoteObjectRef win = [self call:uiWindowClass selector:"alloc"];
+    RemoteObjectRef win = [self callOnMain:uiWindowClass selector:"alloc"];
     if (!win)
         return 0;
 
@@ -185,8 +196,8 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
 
     RemoteObjectRef vcClass = [self getClass:"UIViewController"];
     if (vcClass) {
-        RemoteObjectRef vc = [self call:vcClass selector:"alloc"];
-        vc = vc ? [self call:vc selector:"init"] : 0;
+        RemoteObjectRef vc = [self callOnMain:vcClass selector:"alloc"];
+        vc = vc ? [self callOnMain:vc selector:"init"] : 0;
         if (vc) {
             uint64_t setVcSEL = [self getSelector:"setRootViewController:"];
             if (setVcSEL) {
@@ -195,7 +206,7 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
                 remote_msg_on_main_thread(self.remoteCall, win, setVcSEL, p, s,
                                           1);
             }
-            RemoteObjectRef vcView = [self call:vc selector:"view"];
+            RemoteObjectRef vcView = [self callOnMain:vc selector:"view"];
             if (vcView) {
                 [self makeWebViewTransparent:vcView];
                 [self setView:vcView
@@ -1152,7 +1163,7 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
     uint64_t initSEL = [self getSelector:"initWithFrame:"];
     if (!cls || !initSEL)
         return 0;
-    RemoteObjectRef v = [self call:cls selector:"alloc"];
+    RemoteObjectRef v = [self callOnMain:cls selector:"alloc"];
     if (!v)
         return 0;
     const void *p[] = {&frame};
@@ -1170,7 +1181,7 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
     uint64_t initSEL = [self getSelector:"initWithFrame:"];
     if (!cls || !initSEL)
         return 0;
-    RemoteObjectRef lbl = [self call:cls selector:"alloc"];
+    RemoteObjectRef lbl = [self callOnMain:cls selector:"alloc"];
     if (!lbl)
         return 0;
     const void *p[] = {&frame};
@@ -1238,7 +1249,7 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
             remote_msg_on_main_thread(self.remoteCall, label, setBgSEL, p, s,
                                       1);
         }
-        RemoteObjectRef boxLayer = [self call:boxView selector:"layer"];
+        RemoteObjectRef boxLayer = [self callOnMain:boxView selector:"layer"];
         if (boxLayer) {
             if (setBorderWSEL) {
                 CGFloat bw = 1.5;
