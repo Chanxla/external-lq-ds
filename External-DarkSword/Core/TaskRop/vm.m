@@ -197,6 +197,16 @@ struct vmobj vmgetptr(uint64_t map, uint64_t address) {
     uint64_t objoffs = VME_OFFSET(vmeoffraw);
     uint64_t entryoffs = address - entry.links.start + objoffs;
  
+    static bool logged_vmget = false;
+    if (!logged_vmget) {
+        logged_vmget = true;
+        char msg[220];
+        snprintf(msg, sizeof(msg),
+                 "[vm] vmgetptr map=0x%llx addr=0x%llx entry=0x%llx minK=0x%llx packed=0x%x obj=0x%llx",
+                 map, address, entryaddr, minKernelAddr, vmeobject, vmeobj);
+        ds_log_msg(msg);
+    }
+
     result.vmAddress    = address;
     result.address      = vmeobj;
     result.objectOffset = objoffs;
@@ -231,7 +241,22 @@ struct vmshmem vmcreateshmemwithobj(struct vmobj *object) {
     uint64_t shmemnamedentry = task_get_ipc_port_kobject(task_self(), memobj);
     uint64_t shmemvmcopyaddr = ds_kread64(shmemnamedentry + off_vm_named_entry_backing_copy);
     uint64_t nextaddr        = ds_kread64(shmemvmcopyaddr + off_vm_named_entry_size);
- 
+
+    static bool logged_shmem = false;
+    if (!logged_shmem) {
+        logged_shmem = true;
+        char msg[220];
+        snprintf(msg, sizeof(msg),
+                 "[vm] shmem obj=0x%llx ne=0x%llx copy=0x%llx next=0x%llx",
+                 object->address, shmemnamedentry, shmemvmcopyaddr, nextaddr);
+        ds_log_msg(msg);
+    }
+
+    if (!ds_isvalid(nextaddr)) {
+        mach_vm_deallocate(mach_task_self_, localaddr, roundedsize);
+        return shmem;
+    }
+
     struct vmmapentry entry = {0};
     ds_kreadbuf(nextaddr, &entry, sizeof(struct vmmapentry));
     
