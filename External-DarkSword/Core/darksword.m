@@ -135,6 +135,12 @@ static void pe_log(const char *fmt, ...) {
         printf("(pe) %s\n", buf);
 }
 
+void ds_log_msg(const char *message) {
+    if (!message)
+        return;
+    pe_log("%s", message);
+}
+
 #define uwrite64(a, v) (*(volatile uint64_t *)(uintptr_t)(a) = (uint64_t)(v))
 #define uread64(a) (*(volatile uint64_t *)(uintptr_t)(a))
 

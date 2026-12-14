@@ -108,10 +108,13 @@ uint64_t VME_OFFSET(uint64_t vmeoffraw) {
     return vmeoffraw << 12;
 }
 
-static uint64_t vm_resolve_min_kernel_address(uint32_t sample_packed_obj) {
+static uint64_t vm_resolve_min_kernel_address(uint64_t entryaddr,
+                                              const struct vmmapentry *entry) {
     if (VM_MIN_KERNEL_ADDRESS != 0) {
         return VM_MIN_KERNEL_ADDRESS;
     }
+    uint32_t sample_packed_obj = entry ? entry->vme_object_or_delta : 0;
+    static bool logged_once = false;
     if (sample_packed_obj != 0) {
         static const uint64_t kCandidates[] = {
             0xFFFFFFE000000000ULL,
@@ -128,12 +131,30 @@ static uint64_t vm_resolve_min_kernel_address(uint32_t sample_packed_obj) {
             }
             uint64_t vo_size = ds_kread64(cand + off_vm_object_vo_un1_vou_size);
             uint32_t ref_count = ds_kread32(cand + off_vm_object_ref_count);
+            if (!logged_once) {
+                char msg[256];
+                snprintf(msg, sizeof(msg),
+                         "[vm] probe base=0x%llx cand=0x%llx sub=%u vo=0x%llx ref=0x%x",
+                         base, cand, entry ? entry->vme_ctx_is_sub_map : 0,
+                         vo_size, ref_count);
+                ds_log_msg(msg);
+            }
             if (vo_size >= PAGE_SIZE && (vo_size & 0xFFF) == 0 &&
                 ref_count > 0 && ref_count < 0x100000) {
                 VM_MIN_KERNEL_ADDRESS = base;
+                logged_once = true;
                 return base;
             }
         }
+        logged_once = true;
+        VM_MIN_KERNEL_ADDRESS =
+            (entryaddr >= 0xFFFFFFE000000000ULL) ? 0xFFFFFFE000000000ULL
+                                                 : 0xFFFFFFDC00000000ULL;
+        char msg[160];
+        snprintf(msg, sizeof(msg),
+                 "[vm] fallback VM_MIN_KERNEL_ADDRESS=0x%llx (entry=0x%llx packed=0x%x)",
+                 VM_MIN_KERNEL_ADDRESS, entryaddr, sample_packed_obj);
+        ds_log_msg(msg);
     }
     return VM_MIN_KERNEL_ADDRESS;
 }
@@ -151,7 +172,7 @@ struct vmobj vmgetptr(uint64_t map, uint64_t address) {
     ds_kreadbuf(entryaddr, &entry, sizeof(struct vmmapentry));
 
     uint32_t vmeobject = entry.vme_object_or_delta;
-    uint64_t minKernelAddr = vm_resolve_min_kernel_address(vmeobject);
+    uint64_t minKernelAddr = vm_resolve_min_kernel_address(entryaddr, &entry);
  
     struct vmpackingparams params = {0};
     params.vmpp_base  = minKernelAddr;

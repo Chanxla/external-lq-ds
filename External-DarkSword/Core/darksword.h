@@ -19,6 +19,7 @@ typedef void (*ds_log_callback_t)(const char *message);
 typedef void (*ds_progress_callback_t)(double progress);
 
 void ds_set_log_callback(ds_log_callback_t callback);
+void ds_log_msg(const char *message);
 void ds_set_progress_callback(ds_progress_callback_t callback);
 int ds_run(void);
 bool ds_is_ready(void);
