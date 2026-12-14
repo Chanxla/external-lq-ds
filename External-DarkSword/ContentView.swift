@@ -49,18 +49,16 @@ struct ContentView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if manager.isDebug {
-                        NavigationLink {
-                            LogScreen(
-                                manager: manager,
-                                palette: palette,
-                                language: language
-                            )
-                        } label: {
-                            Image(systemName: "doc.text")
-                        }
-                        .accessibilityLabel(AppStrings.logTitle(language))
+                    NavigationLink {
+                        LogScreen(
+                            manager: manager,
+                            palette: palette,
+                            language: language
+                        )
+                    } label: {
+                        Image(systemName: "doc.text")
                     }
+                    .accessibilityLabel(AppStrings.logTitle(language))
 
                     Button {
                         prefersDarkTheme.toggle()

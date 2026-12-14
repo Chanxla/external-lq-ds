@@ -25,6 +25,7 @@ extern CGRect remote_getCGRect(RemoteCall *proc, uint64_t obj, uint64_t sel);
 
 static const CGFloat kOverlayFABSize = 45.0;
 static const CGFloat kOverlayFABTrailingInset = 80.0;
+static const NSUInteger kMaxNativeESPSlots = 10;
 
 static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
     return MIN(MAX(value, lower), upper);
@@ -57,6 +58,11 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
 @property(nonatomic, assign) BOOL hasCustomFloatButtonPosition;
 @property(nonatomic, assign) CGFloat floatButtonXRatio;
 @property(nonatomic, assign) CGFloat floatButtonYRatio;
+@property(nonatomic, strong) NSMutableArray<NSNumber *> *nativeBoxViews;
+@property(nonatomic, strong) NSMutableArray<NSNumber *> *nativeHpBgViews;
+@property(nonatomic, strong) NSMutableArray<NSNumber *> *nativeHpFillViews;
+@property(nonatomic, strong) NSMutableArray<NSNumber *> *nativeLabels;
+@property(nonatomic, strong) NSMutableArray<NSNumber *> *nativeSlotVisible;
 
 @end
 
@@ -95,6 +101,11 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
         _hasCustomFloatButtonPosition = NO;
         _floatButtonXRatio = 0;
         _floatButtonYRatio = 0;
+        _nativeBoxViews = [NSMutableArray array];
+        _nativeHpBgViews = [NSMutableArray array];
+        _nativeHpFillViews = [NSMutableArray array];
+        _nativeLabels = [NSMutableArray array];
+        _nativeSlotVisible = [NSMutableArray array];
     }
     return self;
 }
@@ -737,6 +748,12 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
         return NO;
     }
 
+    if (self.springBoardMode) {
+        LOG(@"[RemoteWebViewOverlay] SpringBoard native UIView/CALayer bounds: %.0fx%.0f",
+            self.cachedScreenWidth, self.cachedScreenHeight);
+        return [self setupNativeSpringBoardOverlay];
+    }
+
     if (![[OverlayWebSocketServer sharedServer] start]) {
         LOG(@"[RemoteWebViewOverlay] setupBaseOverlay: WebSocket start failed");
         return NO;
@@ -1106,6 +1123,300 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
         self.fabWindow = 0;
         self.menuWindow = 0;
         self.parentView = 0;
+        [self.nativeBoxViews removeAllObjects];
+        [self.nativeHpBgViews removeAllObjects];
+        [self.nativeHpFillViews removeAllObjects];
+        [self.nativeLabels removeAllObjects];
+        [self.nativeSlotVisible removeAllObjects];
+    }
+}
+
+#pragma mark - Native SpringBoard UIView + CALayer ESP
+
+- (RemoteObjectRef)remoteColorWithR:(CGFloat)r
+                                  g:(CGFloat)g
+                                  b:(CGFloat)b
+                                  a:(CGFloat)a {
+    RemoteObjectRef uiColorClass = [self getClass:"UIColor"];
+    uint64_t sel = [self getSelector:"colorWithRed:green:blue:alpha:"];
+    if (!uiColorClass || !sel)
+        return 0;
+    const void *p[] = {&r, &g, &b, &a};
+    size_t s[] = {sizeof(r), sizeof(g), sizeof(b), sizeof(a)};
+    return remote_msg_on_main_thread(self.remoteCall, uiColorClass, sel, p, s,
+                                     4);
+}
+
+- (RemoteObjectRef)createRemoteUIViewWithFrame:(CGRect)frame {
+    RemoteObjectRef cls = [self getClass:"UIView"];
+    uint64_t initSEL = [self getSelector:"initWithFrame:"];
+    if (!cls || !initSEL)
+        return 0;
+    RemoteObjectRef v = [self call:cls selector:"alloc"];
+    if (!v)
+        return 0;
+    const void *p[] = {&frame};
+    size_t s[] = {sizeof(frame)};
+    v = remote_msg_on_main_thread(self.remoteCall, v, initSEL, p, s, 1);
+    if (v) {
+        [self setView:v boolValue:NO selector:"setUserInteractionEnabled:"];
+        [self setView:v boolValue:YES selector:"setHidden:"];
+    }
+    return v;
+}
+
+- (RemoteObjectRef)createRemoteUILabelWithFrame:(CGRect)frame {
+    RemoteObjectRef cls = [self getClass:"UILabel"];
+    uint64_t initSEL = [self getSelector:"initWithFrame:"];
+    if (!cls || !initSEL)
+        return 0;
+    RemoteObjectRef lbl = [self call:cls selector:"alloc"];
+    if (!lbl)
+        return 0;
+    const void *p[] = {&frame};
+    size_t s[] = {sizeof(frame)};
+    lbl = remote_msg_on_main_thread(self.remoteCall, lbl, initSEL, p, s, 1);
+    if (lbl) {
+        [self setView:lbl boolValue:NO selector:"setUserInteractionEnabled:"];
+        [self setView:lbl boolValue:YES selector:"setHidden:"];
+    }
+    return lbl;
+}
+
+- (BOOL)setupNativeSpringBoardOverlay {
+    if (!self.window)
+        return NO;
+
+    [self.nativeBoxViews removeAllObjects];
+    [self.nativeHpBgViews removeAllObjects];
+    [self.nativeHpFillViews removeAllObjects];
+    [self.nativeLabels removeAllObjects];
+    [self.nativeSlotVisible removeAllObjects];
+
+    RemoteObjectRef clearColor = [self remoteColorWithR:0 g:0 b:0 a:0];
+    RemoteObjectRef greenColor =
+        [self remoteColorWithR:0.25 g:0.95 b:0.45 a:0.95];
+    RemoteObjectRef hpBgColor = [self remoteColorWithR:0.0 g:0.0 b:0.0 a:0.65];
+    RemoteObjectRef whiteColor = [self remoteColorWithR:1.0 g:1.0 b:1.0 a:0.95];
+    RemoteObjectRef greenCG =
+        greenColor ? [self call:greenColor selector:"CGColor"] : 0;
+
+    RemoteObjectRef uiFontClass = [self getClass:"UIFont"];
+    uint64_t boldFontSEL = [self getSelector:"boldSystemFontOfSize:"];
+    RemoteObjectRef labelFont = 0;
+    if (uiFontClass && boldFontSEL) {
+        CGFloat fontSize = 11.0;
+        const void *p[] = {&fontSize};
+        size_t s[] = {sizeof(fontSize)};
+        labelFont = remote_msg_on_main_thread(self.remoteCall, uiFontClass,
+                                              boldFontSEL, p, s, 1);
+    }
+
+    uint64_t addSubviewSEL = [self getSelector:"addSubview:"];
+    uint64_t setBgSEL = [self getSelector:"setBackgroundColor:"];
+    uint64_t setBorderWSEL = [self getSelector:"setBorderWidth:"];
+    uint64_t setBorderCSEL = [self getSelector:"setBorderColor:"];
+    uint64_t setTextColorSEL = [self getSelector:"setTextColor:"];
+    uint64_t setFontSEL = [self getSelector:"setFont:"];
+    uint64_t setAlignSEL = [self getSelector:"setTextAlignment:"];
+    if (!addSubviewSEL)
+        return NO;
+
+    for (NSUInteger i = 0; i < kMaxNativeESPSlots; i++) {
+        RemoteObjectRef boxView = [self createRemoteUIViewWithFrame:CGRectZero];
+        RemoteObjectRef hpBg = [self createRemoteUIViewWithFrame:CGRectZero];
+        RemoteObjectRef hpFill = [self createRemoteUIViewWithFrame:CGRectZero];
+        RemoteObjectRef label = [self createRemoteUILabelWithFrame:CGRectZero];
+        if (!boxView || !hpBg || !hpFill || !label)
+            return NO;
+
+        if (clearColor && setBgSEL) {
+            const void *p[] = {&clearColor};
+            size_t s[] = {sizeof(clearColor)};
+            remote_msg_on_main_thread(self.remoteCall, boxView, setBgSEL, p, s,
+                                      1);
+            remote_msg_on_main_thread(self.remoteCall, label, setBgSEL, p, s,
+                                      1);
+        }
+        RemoteObjectRef boxLayer = [self call:boxView selector:"layer"];
+        if (boxLayer) {
+            if (setBorderWSEL) {
+                CGFloat bw = 1.5;
+                const void *p[] = {&bw};
+                size_t s[] = {sizeof(bw)};
+                remote_msg_on_main_thread(self.remoteCall, boxLayer,
+                                          setBorderWSEL, p, s, 1);
+            }
+            if (greenCG && setBorderCSEL) {
+                const void *p[] = {&greenCG};
+                size_t s[] = {sizeof(greenCG)};
+                remote_msg_on_main_thread(self.remoteCall, boxLayer,
+                                          setBorderCSEL, p, s, 1);
+            }
+        }
+        if (hpBgColor && setBgSEL) {
+            const void *p[] = {&hpBgColor};
+            size_t s[] = {sizeof(hpBgColor)};
+            remote_msg_on_main_thread(self.remoteCall, hpBg, setBgSEL, p, s, 1);
+        }
+        if (greenColor && setBgSEL) {
+            const void *p[] = {&greenColor};
+            size_t s[] = {sizeof(greenColor)};
+            remote_msg_on_main_thread(self.remoteCall, hpFill, setBgSEL, p, s,
+                                      1);
+        }
+        if (whiteColor && setTextColorSEL) {
+            const void *p[] = {&whiteColor};
+            size_t s[] = {sizeof(whiteColor)};
+            remote_msg_on_main_thread(self.remoteCall, label, setTextColorSEL,
+                                      p, s, 1);
+        }
+        if (labelFont && setFontSEL) {
+            const void *p[] = {&labelFont};
+            size_t s[] = {sizeof(labelFont)};
+            remote_msg_on_main_thread(self.remoteCall, label, setFontSEL, p, s,
+                                      1);
+        }
+        if (setAlignSEL) {
+            NSInteger align = NSTextAlignmentCenter;
+            const void *p[] = {&align};
+            size_t s[] = {sizeof(align)};
+            remote_msg_on_main_thread(self.remoteCall, label, setAlignSEL, p, s,
+                                      1);
+        }
+
+        RemoteObjectRef views[] = {boxView, hpBg, hpFill, label};
+        for (int k = 0; k < 4; k++) {
+            const void *p[] = {&views[k]};
+            size_t s[] = {sizeof(views[k])};
+            remote_msg_on_main_thread(self.remoteCall, self.window,
+                                      addSubviewSEL, p, s, 1);
+        }
+
+        [self.nativeBoxViews addObject:@(boxView)];
+        [self.nativeHpBgViews addObject:@(hpBg)];
+        [self.nativeHpFillViews addObject:@(hpFill)];
+        [self.nativeLabels addObject:@(label)];
+        [self.nativeSlotVisible addObject:@NO];
+    }
+
+    self.isOverlayReady = YES;
+    LOG(@"[RemoteWebViewOverlay] SpringBoard native CAShapeLayer/UIView pool "
+        @"ready (%lu slots)",
+        (unsigned long)kMaxNativeESPSlots);
+    return YES;
+}
+
+- (void)hideNativeSlot:(NSUInteger)i {
+    if (i >= self.nativeSlotVisible.count || !self.nativeSlotVisible[i].boolValue)
+        return;
+    [self setView:self.nativeBoxViews[i].unsignedLongLongValue
+        boolValue:YES
+         selector:"setHidden:"];
+    [self setView:self.nativeHpBgViews[i].unsignedLongLongValue
+        boolValue:YES
+         selector:"setHidden:"];
+    [self setView:self.nativeHpFillViews[i].unsignedLongLongValue
+        boolValue:YES
+         selector:"setHidden:"];
+    [self setView:self.nativeLabels[i].unsignedLongLongValue
+        boolValue:YES
+         selector:"setHidden:"];
+    self.nativeSlotVisible[i] = @NO;
+}
+
+- (BOOL)updateNativeSpringBoardTargets:(NSArray<NSDictionary *> *)targets {
+    uint64_t setTextSEL = [self getSelector:"setText:"];
+    NSUInteger slot = 0;
+
+    for (NSDictionary *data in targets) {
+        if (slot >= kMaxNativeESPSlots)
+            break;
+        if (![data[@"visible"] boolValue] || ![data[@"onScreen"] boolValue])
+            continue;
+
+        CGFloat sx = [data[@"sx"] doubleValue];
+        CGFloat sy = [data[@"sy"] doubleValue];
+        BOOL hasBox = [data[@"hasBox"] boolValue];
+        CGFloat bx = [data[@"boxX"] doubleValue];
+        CGFloat by = [data[@"boxY"] doubleValue];
+        CGFloat bw = [data[@"boxW"] doubleValue];
+        CGFloat bh = [data[@"boxH"] doubleValue];
+        if (!hasBox || bw <= 2.0 || bh <= 2.0) {
+            bw = 36.0;
+            bh = 56.0;
+            bx = sx - bw * 0.5;
+            by = sy - bh * 0.5;
+        }
+
+        RemoteObjectRef boxView = self.nativeBoxViews[slot].unsignedLongLongValue;
+        RemoteObjectRef hpBg = self.nativeHpBgViews[slot].unsignedLongLongValue;
+        RemoteObjectRef hpFill =
+            self.nativeHpFillViews[slot].unsignedLongLongValue;
+        RemoteObjectRef label = self.nativeLabels[slot].unsignedLongLongValue;
+
+        [self setFrame:CGRectMake(bx, by, bw, bh) forView:boxView];
+        [self setView:boxView boolValue:NO selector:"setHidden:"];
+
+        BOOL drawHealth = [data[@"drawHealth"] boolValue];
+        NSInteger hp = [data[@"hp"] integerValue];
+        NSInteger maxHp = [data[@"maxHp"] integerValue];
+        if (drawHealth && maxHp > 0) {
+            CGFloat ratio = OverlayClamp((CGFloat)hp / (CGFloat)maxHp, 0.0, 1.0);
+            CGFloat barW = MAX(bw, 34.0);
+            CGFloat barX = bx + (bw - barW) * 0.5;
+            CGFloat barY = by - 7.0;
+            [self setFrame:CGRectMake(barX, barY, barW, 4.0) forView:hpBg];
+            [self setFrame:CGRectMake(barX, barY, barW * ratio, 4.0)
+                   forView:hpFill];
+            [self setView:hpBg boolValue:NO selector:"setHidden:"];
+            [self setView:hpFill boolValue:NO selector:"setHidden:"];
+        } else {
+            [self setView:hpBg boolValue:YES selector:"setHidden:"];
+            [self setView:hpFill boolValue:YES selector:"setHidden:"];
+        }
+
+        BOOL drawName = [data[@"drawName"] boolValue];
+        BOOL drawDist = [data[@"drawDistance"] boolValue];
+        NSString *name = data[@"name"] ?: @"";
+        CGFloat dist = [data[@"distance"] doubleValue];
+        NSString *text = @"";
+        if (drawName && name.length > 0 && drawDist) {
+            text = [NSString stringWithFormat:@"%@ (%.0fm)", name, dist];
+        } else if (drawName && name.length > 0) {
+            text = name;
+        } else if (drawDist) {
+            text = [NSString stringWithFormat:@"%.0fm", dist];
+        }
+        if (text.length > 0 && setTextSEL) {
+            uint64_t rStr = remote_NSString(self.remoteCall, text.UTF8String);
+            if (rStr) {
+                const void *p[] = {&rStr};
+                size_t s[] = {sizeof(rStr)};
+                remote_msg_on_main_thread(self.remoteCall, label, setTextSEL, p,
+                                          s, 1);
+            }
+            [self setFrame:CGRectMake(bx + bw * 0.5 - 70.0, by - 22.0, 140.0,
+                                      14.0)
+                   forView:label];
+            [self setView:label boolValue:NO selector:"setHidden:"];
+        } else {
+            [self setView:label boolValue:YES selector:"setHidden:"];
+        }
+
+        self.nativeSlotVisible[slot] = @YES;
+        slot++;
+    }
+
+    for (NSUInteger i = slot; i < kMaxNativeESPSlots; i++) {
+        [self hideNativeSlot:i];
+    }
+    return YES;
+}
+
+- (void)clearNativeSpringBoardTargets {
+    for (NSUInteger i = 0; i < kMaxNativeESPSlots; i++) {
+        [self hideNativeSlot:i];
     }
 }
 
@@ -1171,7 +1482,13 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
 }
 
 - (BOOL)updateOverlayTargets:(NSArray<NSDictionary *> *)targets {
-    if (!self.isOverlayReady || !self.webView) {
+    if (!self.isOverlayReady) {
+        return NO;
+    }
+    if (self.springBoardMode) {
+        return [self updateNativeSpringBoardTargets:targets];
+    }
+    if (!self.webView) {
         return NO;
     }
     return [RemoteWebViewOverlay broadcastPureExternalTargets:targets];
@@ -1180,7 +1497,13 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
 #pragma mark - Clear targets
 
 - (BOOL)clearTargets {
-    if (!self.isOverlayReady || !self.webView)
+    if (!self.isOverlayReady)
+        return NO;
+    if (self.springBoardMode) {
+        [self clearNativeSpringBoardTargets];
+        return YES;
+    }
+    if (!self.webView)
         return NO;
 
     [[OverlayWebSocketServer sharedServer] broadcastText:@"[]"];

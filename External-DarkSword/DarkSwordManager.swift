@@ -608,7 +608,7 @@ final class DarkSwordManager: ObservableObject {
             if connected && isAoVProcess && wantSpringBoardOverlay {
                 sbInstance = RemoteCall(
                     process: "SpringBoard",
-                    useMigFilterBypass: mig
+                    useMigFilterBypass: false
                 )
                 sbError = RemoteCall.lastInitError() ?? ""
                 if sbInstance == nil || !sbError.isEmpty {
