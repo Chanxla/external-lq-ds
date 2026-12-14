@@ -88,6 +88,13 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, assign) uintptr_t cachedCameraClass;
 @property(nonatomic, assign) NSTimeInterval nextCameraScanTime;
 @property(nonatomic, assign) NSInteger cameraScanAttempts;
+@property(nonatomic, assign) uintptr_t cachedKyriosStaticFields;
+@property(nonatomic, assign) BOOL cachedKyriosIsDirectActor;
+@property(nonatomic, assign) NSTimeInterval nextKyrScanTime;
+@property(nonatomic, assign) NSInteger kyrScanAttempts;
+@property(nonatomic, assign) NSInteger kyrDiagCount;
+@property(nonatomic, assign) NSTimeInterval nextKyrDiagTime;
+@property(nonatomic, assign) BOOL hadBattleInLastFrame;
 @property(nonatomic, assign) BOOL hadActorManagerLastFrame;
 @property(nonatomic, assign) BOOL loggedNativeCamOff;
 @property(nonatomic, assign) BOOL loggedFirstDraw;
@@ -641,6 +648,236 @@ static uintptr_t TestCameraCandidateInstance(RemoteCall *remoteCall,
     return self.actorManager;
 }
 
+static bool IsLikelyActorManager(RemoteCall *remoteCall, uintptr_t act,
+                                 uintptr_t expectedActorCls) {
+    if (!checkValidPointer64bits(act))
+        return false;
+    uintptr_t cls = ReadMemorySafe<uintptr_t>(remoteCall, act);
+    if (!checkValidPointer64bits(cls))
+        return false;
+    if (expectedActorCls != 0 && cls != expectedActorCls)
+        return false;
+    uintptr_t heroList = ReadMemorySafe<uintptr_t>(
+        remoteCall, act + kActorManager_HeroActors);
+    int heroCnt = ReadRemoteListCount(remoteCall, heroList);
+    if (heroCnt <= 0 || heroCnt > 20)
+        return false;
+    uintptr_t h0 = ReadRemotePoolHandleObject(remoteCall, heroList, 0);
+    return checkValidPointer64bits(h0);
+}
+
+static uintptr_t TestKyriosOrActorSlot(RemoteCall *remoteCall, uintptr_t sf,
+                                       uintptr_t expectedActorCls,
+                                       BOOL *outDirectActor,
+                                       uintptr_t *outObj) {
+    if (!checkValidPointer64bits(sf))
+        return 0;
+    for (uint64_t off = 0; off <= 8; off += 8) {
+        uintptr_t obj = ReadMemorySafe<uintptr_t>(remoteCall, sf + off);
+        if (!checkValidPointer64bits(obj))
+            continue;
+        if (IsLikelyActorManager(remoteCall, obj, expectedActorCls)) {
+            if (outDirectActor)
+                *outDirectActor = YES;
+            if (outObj)
+                *outObj = obj;
+            return obj;
+        }
+        uintptr_t subAct = ReadMemorySafe<uintptr_t>(
+            remoteCall, obj + kKyriosFramework_ActorManager);
+        if (IsLikelyActorManager(remoteCall, subAct, expectedActorCls)) {
+            if (outDirectActor)
+                *outDirectActor = NO;
+            if (outObj)
+                *outObj = obj;
+            return subAct;
+        }
+    }
+    return 0;
+}
+
+- (uintptr_t)scanRangeForKyriosActor:(RemoteCall *)remoteCall
+                                start:(uint64_t)startAddr
+                                  end:(uint64_t)endAddr
+                     expectedActorCls:(uintptr_t)expectedActorCls
+                           seenValues:(std::unordered_set<uint64_t> &)seenVals
+                          seenClasses:(std::unordered_set<uint64_t> &)seenClss {
+    const uint64_t kPageSize = 0x4000ULL;
+    const uint64_t kMinPtr = 0x100000000ULL;
+    const uint64_t kMaxPtr = 0x800000000ULL;
+
+    std::vector<uint64_t> pageBuf(kPageSize / sizeof(uint64_t));
+    uint64_t alignedStart = startAddr & ~(kPageSize - 1ULL);
+    uint64_t alignedEnd = (endAddr + kPageSize - 1ULL) & ~(kPageSize - 1ULL);
+
+    for (uint64_t page = alignedStart; page < alignedEnd; page += kPageSize) {
+        if (seenVals.size() > 1500)
+            break;
+        if (![remoteCall remoteRead:page to:pageBuf.data() size:kPageSize])
+            continue;
+
+        for (size_t idx = 0; idx < pageBuf.size(); idx++) {
+            uint64_t val = pageBuf[idx];
+            if ((val & 7ULL) != 0 || val < kMinPtr || val >= kMaxPtr)
+                continue;
+            if (!seenVals.insert(val).second)
+                continue;
+
+            uint64_t hdr[6] = {};
+            if (![remoteCall remoteRead:val to:hdr size:sizeof(hdr)])
+                continue;
+
+            uint64_t rva = (page + idx * 8ULL) - self.unityFrameworkBase;
+
+            if (seenClss.insert(val).second && (hdr[0] & 7ULL) == 0 &&
+                hdr[0] >= kMinPtr && hdr[0] < kMaxPtr) {
+                static const uint64_t kParentOffsets[] = {0x58, 0};
+                for (uint64_t parOff : kParentOffsets) {
+                    uintptr_t targetCls =
+                        (parOff == 0) ? val
+                                      : ReadMemorySafe<uintptr_t>(remoteCall,
+                                                                  val + parOff);
+                    if (!checkValidPointer64bits(targetCls))
+                        continue;
+                    uintptr_t sf = ReadMemorySafe<uintptr_t>(
+                        remoteCall, targetCls + kIl2CppClass_StaticFields);
+                    BOOL directAct = NO;
+                    uintptr_t obj = 0;
+                    uintptr_t act = TestKyriosOrActorSlot(
+                        remoteCall, sf, expectedActorCls, &directAct, &obj);
+                    if (act != 0) {
+                        if (!directAct) {
+                            self.cachedKyriosStaticFields = sf;
+                            self.cachedKyriosIsDirectActor = directAct;
+                        }
+                        char msg[160];
+                        snprintf(msg, sizeof(msg),
+                                 "[AoV] kyrResolve(cls): rva=0x%llx sf=0x%llx "
+                                 "obj=0x%llx act=0x%llx direct=%d",
+                                 (unsigned long long)rva,
+                                 (unsigned long long)sf,
+                                 (unsigned long long)obj,
+                                 (unsigned long long)act,
+                                 directAct ? 1 : 0);
+                        ds_log_msg(msg);
+                        return act;
+                    }
+                }
+            }
+
+            uint64_t cls = hdr[4];
+            if (cls != val && (cls & 7ULL) == 0 && cls >= kMinPtr &&
+                cls < kMaxPtr && seenClss.insert(cls).second) {
+                uintptr_t candidates[2] = {cls, 0};
+                uintptr_t rgctx = ReadMemorySafe<uintptr_t>(
+                    remoteCall, cls + kIl2CppClass_RgctxData);
+                if (checkValidPointer64bits(rgctx)) {
+                    candidates[1] = ReadMemorySafe<uintptr_t>(
+                        remoteCall, rgctx + kRgctx_ClosedClass);
+                }
+                for (uintptr_t targetCls : candidates) {
+                    if (!checkValidPointer64bits(targetCls))
+                        continue;
+                    uintptr_t sf = ReadMemorySafe<uintptr_t>(
+                        remoteCall, targetCls + kIl2CppClass_StaticFields);
+                    BOOL directAct = NO;
+                    uintptr_t obj = 0;
+                    uintptr_t act = TestKyriosOrActorSlot(
+                        remoteCall, sf, expectedActorCls, &directAct, &obj);
+                    if (act != 0) {
+                        if (!directAct) {
+                            self.cachedKyriosStaticFields = sf;
+                            self.cachedKyriosIsDirectActor = directAct;
+                        }
+                        char msg[160];
+                        snprintf(msg, sizeof(msg),
+                                 "[AoV] kyrResolve(mi): rva=0x%llx sf=0x%llx "
+                                 "obj=0x%llx act=0x%llx direct=%d",
+                                 (unsigned long long)rva,
+                                 (unsigned long long)sf,
+                                 (unsigned long long)obj,
+                                 (unsigned long long)act,
+                                 directAct ? 1 : 0);
+                        ds_log_msg(msg);
+                        return act;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+- (uintptr_t)resolveActorManager:(RemoteCall *)remoteCall
+                       canScan:(BOOL)canScan {
+    if (self.cachedKyriosStaticFields != 0 && !self.cachedKyriosIsDirectActor) {
+        uintptr_t kyr = ReadMemorySafe<uintptr_t>(
+            remoteCall, self.cachedKyriosStaticFields);
+        if (checkValidPointer64bits(kyr)) {
+            uintptr_t act = ReadMemorySafe<uintptr_t>(
+                remoteCall, kyr + kKyriosFramework_ActorManager);
+            if (checkValidPointer64bits(act))
+                return act;
+        }
+    }
+
+    uintptr_t act = GetActorManager(remoteCall, self.unityFrameworkBase);
+    if (checkValidPointer64bits(act))
+        return act;
+
+    if (!canScan)
+        return 0;
+
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (self.kyrScanAttempts >= 3 || now < self.nextKyrScanTime)
+        return 0;
+    self.nextKyrScanTime = now + 4.0;
+    self.kyrScanAttempts++;
+
+    uintptr_t expActorCls = ReadMemorySafe<uintptr_t>(
+        remoteCall, self.unityFrameworkBase + kActorManager_TypeInfo);
+    if (!validOffsetPtr(expActorCls) ||
+        !validOffsetPtr(ReadMemorySafe<uintptr_t>(remoteCall, expActorCls))) {
+        expActorCls = 0;
+    }
+
+    uint64_t dataStart = 0;
+    uint64_t dataEnd = 0;
+    bool hasData = ReadUnityDataRange(remoteCall, self.unityFrameworkBase,
+                                      &dataStart, &dataEnd);
+    uint64_t b1Start = self.unityFrameworkBase + 0xD108000ULL;
+    uint64_t b1End = self.unityFrameworkBase + 0xD118000ULL;
+    uint64_t b2Start = self.unityFrameworkBase + 0xD0AE000ULL;
+    uint64_t b2End = self.unityFrameworkBase + 0xD0C8000ULL;
+    if (hasData) {
+        b1Start = std::max(b1Start, dataStart);
+        b1End = std::min(b1End, dataEnd);
+        b2Start = std::max(b2Start, dataStart);
+        b2End = std::min(b2End, dataEnd);
+    }
+
+    std::unordered_set<uint64_t> seenVals;
+    std::unordered_set<uint64_t> seenClss;
+    uintptr_t found = 0;
+    if (b1End > b1Start) {
+        found = [self scanRangeForKyriosActor:remoteCall
+                                        start:b1Start
+                                          end:b1End
+                             expectedActorCls:expActorCls
+                                   seenValues:seenVals
+                                  seenClasses:seenClss];
+    }
+    if (found == 0 && b2End > b2Start) {
+        found = [self scanRangeForKyriosActor:remoteCall
+                                        start:b2Start
+                                          end:b2End
+                             expectedActorCls:expActorCls
+                                   seenValues:seenVals
+                                  seenClasses:seenClss];
+    }
+    return found;
+}
+
 - (void)stopLoop {
     self.isRunning = NO;
     [self.remoteWebViewOverlay teardownOverlay];
@@ -656,6 +893,13 @@ static uintptr_t TestCameraCandidateInstance(RemoteCall *remoteCall,
         self.cachedCameraStaticFields = 0;
         self.cachedCameraClass = 0;
         self.cameraScanAttempts = 0;
+        self.cachedKyriosStaticFields = 0;
+        self.cachedKyriosIsDirectActor = NO;
+        self.kyrScanAttempts = 0;
+        self.nextKyrScanTime = 0.0;
+        self.kyrDiagCount = 0;
+        self.nextKyrDiagTime = 0.0;
+        self.hadBattleInLastFrame = NO;
         self.loggedIl2CppProbe = NO;
         self.loggedMatchDiag = NO;
         self.vpFailLogCount = 0;
@@ -1105,8 +1349,30 @@ static uintptr_t TestCameraCandidateInstance(RemoteCall *remoteCall,
         self.loggedDeadTarget = NO;
     }
 
+    uintptr_t btl = Singleton_CBattleSystem(remoteCall, self.unityFrameworkBase);
+    bool inBtl = validOffsetPtr(btl) &&
+                 ReadMemorySafe<uint8_t>(
+                     remoteCall, btl + kCBattleSystem_IsInBattle) == 1;
+    if (inBtl && !self.hadBattleInLastFrame) {
+        self.cameraScanAttempts = 0;
+        self.nextCameraScanTime = 0.0;
+        self.kyrScanAttempts = 0;
+        self.nextKyrScanTime = 0.0;
+        self.kyrDiagCount = 0;
+        self.nextKyrDiagTime = 0.0;
+        self.vpFailLogCount = 0;
+        self.nextVpFailLogTime = 0.0;
+        self.loggedMatchDiag = NO;
+        self.loggedBattleActive = NO;
+        self.loggedFirstDraw = NO;
+    } else if (!inBtl && self.hadBattleInLastFrame) {
+        self.cachedKyriosStaticFields = 0;
+        self.cachedKyriosIsDirectActor = NO;
+    }
+    self.hadBattleInLastFrame = inBtl;
+
     uintptr_t actorManager =
-        GetActorManager(remoteCall, self.unityFrameworkBase);
+        [self resolveActorManager:remoteCall canScan:(inBtl ? YES : NO)];
     BOOL hasActorNow = checkValidPointer64bits(actorManager);
     if (hasActorNow && !self.hadActorManagerLastFrame) {
         self.nextCameraScanTime = 0.0;
@@ -1130,7 +1396,7 @@ static uintptr_t TestCameraCandidateInstance(RemoteCall *remoteCall,
     self.hadActorManagerLastFrame = hasActorNow;
 
     uintptr_t cameraSystem = [self fetchCameraSystem:remoteCall
-                                             canScan:hasActorNow];
+                                             canScan:(hasActorNow && inBtl)];
     uintptr_t staticCamera =
         hasActorNow ? ReadMobaCurrentCamera(remoteCall, self.unityFrameworkBase)
                     : 0;
@@ -1148,11 +1414,6 @@ static uintptr_t TestCameraCandidateInstance(RemoteCall *remoteCall,
             [self clearOverlayTargets];
         }
         if (!hasActorNow) {
-            uintptr_t btl =
-                Singleton_CBattleSystem(remoteCall, self.unityFrameworkBase);
-            bool inBtl = validOffsetPtr(btl) &&
-                         ReadMemorySafe<uint8_t>(
-                             remoteCall, btl + kCBattleSystem_IsInBattle) == 1;
             uintptr_t lgam = inBtl
                                  ? GetLGameActorManager(remoteCall,
                                                         self.unityFrameworkBase)
@@ -1181,6 +1442,64 @@ static uintptr_t TestCameraCandidateInstance(RemoteCall *remoteCall,
                          (expKyrCls != 0 && kyrCls == expKyrCls) ? 1 : 0,
                          (unsigned long long)lgam);
                 ds_log_msg(msg);
+
+                if (inBtl && self.kyrDiagCount < 4 &&
+                    now >= self.nextKyrDiagTime) {
+                    self.nextKyrDiagTime = now + 5.0;
+                    self.kyrDiagCount++;
+                    uintptr_t miGi = ReadMemorySafe<uintptr_t>(
+                        remoteCall,
+                        self.unityFrameworkBase + kAdrKyriosFramework);
+                    uintptr_t clsGi =
+                        validOffsetPtr(miGi)
+                            ? ReadMemorySafe<uintptr_t>(
+                                  remoteCall, miGi + kMethodInfo_Klass)
+                            : 0;
+                    uintptr_t sfGi =
+                        validOffsetPtr(clsGi)
+                            ? ReadMemorySafe<uintptr_t>(
+                                  remoteCall, clsGi + kIl2CppClass_StaticFields)
+                            : 0;
+                    uintptr_t sfGi0 = validOffsetPtr(sfGi)
+                                          ? ReadMemorySafe<uintptr_t>(
+                                                remoteCall, sfGi)
+                                          : 0;
+                    uintptr_t miHas = ReadMemorySafe<uintptr_t>(
+                        remoteCall,
+                        self.unityFrameworkBase + kAdrKyriosFramework_HasInstance);
+                    uintptr_t actTi = ReadMemorySafe<uintptr_t>(
+                        remoteCall,
+                        self.unityFrameworkBase + kActorManager_TypeInfo);
+                    uintptr_t kyrPar =
+                        validOffsetPtr(expKyrCls)
+                            ? ReadMemorySafe<uintptr_t>(
+                                  remoteCall, expKyrCls + kIl2CppClass_Parent)
+                            : 0;
+                    uintptr_t kyrSf =
+                        validOffsetPtr(kyrPar)
+                            ? ReadMemorySafe<uintptr_t>(
+                                  remoteCall, kyrPar + kIl2CppClass_StaticFields)
+                            : 0;
+                    uintptr_t kyrSf0 = validOffsetPtr(kyrSf)
+                                           ? ReadMemorySafe<uintptr_t>(
+                                                 remoteCall, kyrSf)
+                                           : 0;
+                    char kmsg[240];
+                    snprintf(kmsg, sizeof(kmsg),
+                             "[AoV] kyrDiag: expTi=0x%llx(par=0x%llx,sf0=0x%llx) "
+                             "gi=0x%llx(cls=0x%llx,sf=0x%llx,sf0=0x%llx) "
+                             "has=0x%llx actTi=0x%llx",
+                             (unsigned long long)expKyrCls,
+                             (unsigned long long)kyrPar,
+                             (unsigned long long)kyrSf0,
+                             (unsigned long long)miGi,
+                             (unsigned long long)clsGi,
+                             (unsigned long long)sfGi,
+                             (unsigned long long)sfGi0,
+                             (unsigned long long)miHas,
+                             (unsigned long long)actTi);
+                    ds_log_msg(kmsg);
+                }
             }
         } else if (self.vpFailLogCount < 8 && now >= self.nextVpFailLogTime) {
             self.nextVpFailLogTime = now + 5.0;
@@ -1204,7 +1523,7 @@ static uintptr_t TestCameraCandidateInstance(RemoteCall *remoteCall,
     float viewProjection[16] = {};
     BOOL vpReady = BuildMobaVPMatrix(remoteCall, cameraSystem,
                                      self.unityFrameworkBase, viewProjection);
-    if (!vpReady && hasActorNow && self.cameraScanAttempts < 3 &&
+    if (!vpReady && hasActorNow && inBtl && self.cameraScanAttempts < 3 &&
         now >= self.nextCameraScanTime) {
         self.cachedCameraStaticFields = 0;
         self.cachedCameraClass = 0;

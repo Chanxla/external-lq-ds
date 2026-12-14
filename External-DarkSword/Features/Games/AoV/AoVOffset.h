@@ -41,11 +41,16 @@ inline constexpr uint64_t kCameraSystem_OnCameraHeightChanged_MI = 0xD129900;
 inline constexpr uint64_t kGameFramework = 0xD10C220; // MonoSingleton
 inline constexpr uint64_t kGameFramework_Fallback = 0xD10C208;
 inline constexpr uint64_t kLLogicCore = 0xD1129D0;
+inline constexpr uint64_t kLLogicCore_HasInstance = 0xD1129C8;
 inline constexpr uint64_t kLLogicCore_Fallback = 0xD1129C0;
-inline constexpr uint64_t kAdrKyriosFramework = 0xD10C2C0; // MonoSingleton
-inline constexpr uint64_t kAdrKyriosFramework_Fallback = 0xD10C2A8;
+inline constexpr uint64_t kAdrKyriosFramework = 0xD10C2C0; // MonoSingleton.get_instance
+inline constexpr uint64_t kAdrKyriosFramework_HasInstance = 0xD10C2B0;
+inline constexpr uint64_t kAdrKyriosFramework_Fallback = 0xD10C2A8; // MonoSingleton.GetInstance
+inline constexpr uint64_t kAdrKyriosFramework_Ctor = 0xD10C2A0;
+inline constexpr uint64_t kAdrKyriosFramework_OnDestroy = 0xD10C2B8;
 
 // TypeInfo RVAs (ScriptMetadata in dump lqscript.json)
+inline constexpr uint64_t kActorManager_TypeInfo = 0xD0B0460;
 inline constexpr uint64_t kCBattleSystem_TypeInfo = 0xD0B2488;
 inline constexpr uint64_t kCameraSystem_TypeInfo = 0xD0B9AD8;
 inline constexpr uint64_t kMobaCamera_TypeInfo = 0xD0C2A48;

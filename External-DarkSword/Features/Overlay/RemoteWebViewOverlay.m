@@ -1721,7 +1721,7 @@ static BOOL FrameNearlyEqual(CGRect a, CGRect b) {
         }
         if (setTextSEL) {
             uint64_t rStr =
-                remote_NSString(self.remoteCall, "ESP Ready • v1.0.24");
+                remote_NSString(self.remoteCall, "ESP Ready • v1.0.25");
             if (rStr) {
                 const void *p[] = {&rStr};
                 size_t s[] = {sizeof(rStr)};

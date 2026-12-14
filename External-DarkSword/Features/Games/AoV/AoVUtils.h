@@ -235,8 +235,17 @@ static inline uintptr_t MonoSingleton_GameFramework(RemoteCall *remoteCall,
 
 static inline uintptr_t Singleton_LLogicCore(RemoteCall *remoteCall,
                                              uint64_t base) {
-    return ReadSingletonInstanceWithFallback(remoteCall, base, kLLogicCore,
-                                             kLLogicCore_Fallback);
+    static const uint64_t kLogicRvas[] = {
+        kLLogicCore,
+        kLLogicCore_HasInstance,
+        kLLogicCore_Fallback,
+    };
+    for (uint64_t rva : kLogicRvas) {
+        uintptr_t inst = ReadSingletonInstance(remoteCall, base, rva);
+        if (validOffsetPtr(inst))
+            return inst;
+    }
+    return 0;
 }
 
 static inline uintptr_t MonoSingleton_KyriosFramework(RemoteCall *remoteCall,
@@ -253,13 +262,27 @@ static inline uintptr_t MonoSingleton_KyriosFramework(RemoteCall *remoteCall,
     if (checkValidPointer64bits(inst))
         return inst;
 
-    inst = ReadSingletonInstanceWithExpected(
-        remoteCall, base, kAdrKyriosFramework, expectedCls);
-    if (checkValidPointer64bits(inst))
-        return inst;
-
-    return ReadSingletonInstanceWithExpected(
-        remoteCall, base, kAdrKyriosFramework_Fallback, expectedCls);
+    static const uint64_t kKyriosRvas[] = {
+        kAdrKyriosFramework,
+        kAdrKyriosFramework_HasInstance,
+        kAdrKyriosFramework_Fallback,
+        kAdrKyriosFramework_Ctor,
+        kAdrKyriosFramework_OnDestroy,
+    };
+    if (expectedCls != 0) {
+        for (uint64_t rva : kKyriosRvas) {
+            inst = ReadSingletonInstanceWithExpected(
+                remoteCall, base, rva, expectedCls);
+            if (checkValidPointer64bits(inst))
+                return inst;
+        }
+    }
+    for (uint64_t rva : kKyriosRvas) {
+        inst = ReadSingletonInstanceWithExpected(remoteCall, base, rva, 0);
+        if (checkValidPointer64bits(inst))
+            return inst;
+    }
+    return 0;
 }
 
 static inline int ReadRemoteListCount(RemoteCall *remoteCall, uintptr_t list) {
