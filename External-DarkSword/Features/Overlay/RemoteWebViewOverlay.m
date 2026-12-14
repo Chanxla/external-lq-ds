@@ -9,6 +9,7 @@
 #import "../../App/Configuration/Config.h"
 #import "../../App/Configuration/Macros.h"
 #import "OverlayWebSocketServer.h"
+extern void ds_log_msg(const char *message);
 
 extern uint64_t remote_getClass(RemoteCall *process, const char *name);
 extern uint64_t remote_sel(RemoteCall *process, const char *name);
@@ -162,11 +163,13 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
     if (!uiWindowClass)
         return 0;
 
+    ds_log_msg("[SB] 2a: alloc UIWindow");
     RemoteObjectRef win = [self callOnMain:uiWindowClass selector:"alloc"];
     if (!win)
         return 0;
 
     if (self.targetScene) {
+        ds_log_msg("[SB] 2b: initWithWindowScene");
         uint64_t initSceneSEL = [self getSelector:"initWithWindowScene:"];
         if (initSceneSEL) {
             RemoteObjectRef scene = self.targetScene;
@@ -194,6 +197,7 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
     if (!win)
         return 0;
 
+    ds_log_msg("[SB] 2c: setRootViewController");
     RemoteObjectRef vcClass = [self getClass:"UIViewController"];
     if (vcClass) {
         RemoteObjectRef vc = [self callOnMain:vcClass selector:"alloc"];
@@ -297,6 +301,9 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
 - (BOOL)findTargetWindow {
     LOG(@"[RemoteWebViewOverlay] Finding target UIWindow (springBoard=%d)...",
         self.springBoardMode ? 1 : 0);
+    if (self.springBoardMode) {
+        ds_log_msg("[SB] 1a: UIApplication.connectedScenes");
+    }
 
     RemoteObjectRef uiApplicationClass = [self getClass:"UIApplication"];
     if (!uiApplicationClass) {
@@ -304,51 +311,64 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
         return NO;
     }
 
-    RemoteObjectRef application = [self call:uiApplicationClass
-                                    selector:"sharedApplication"];
+    RemoteObjectRef application = [self callOnMain:uiApplicationClass
+                                          selector:"sharedApplication"];
     if (!application) {
         LOG(@"[RemoteWebViewOverlay] UIApplication == NULL");
         return NO;
     }
 
-    RemoteObjectRef connectedScenes = [self call:application
-                                        selector:"connectedScenes"];
+    RemoteObjectRef connectedScenes = [self callOnMain:application
+                                              selector:"connectedScenes"];
     if (!connectedScenes) {
         LOG(@"[RemoteWebViewOverlay] connectedScenes == NULL");
         return NO;
     }
 
-    RemoteObjectRef scenes = [self call:connectedScenes selector:"allObjects"];
+    RemoteObjectRef scenes = [self callOnMain:connectedScenes
+                                     selector:"allObjects"];
     if (!scenes) {
         LOG(@"[RemoteWebViewOverlay] scenes == NULL");
         return NO;
     }
 
-    NSUInteger sceneCount = (NSUInteger)[self call:scenes selector:"count"];
+    NSUInteger sceneCount = (NSUInteger)[self callOnMain:scenes selector:"count"];
     LOG(@"[RemoteWebViewOverlay] sceneCount = %lu", (unsigned long)sceneCount);
+    if (self.springBoardMode) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "[SB] 1b: sceneCount=%lu",
+                 (unsigned long)sceneCount);
+        ds_log_msg(msg);
+    }
 
     uint64_t objectAtIndexSEL = [self getSelector:"objectAtIndex:"];
     if (!objectAtIndexSEL)
         return NO;
 
     for (NSUInteger i = 0; i < sceneCount; i++) {
-        RemoteObjectRef scene =
-            remote_msg(self.remoteCall, scenes, objectAtIndexSEL, i, 0, 0, 0);
+        const void *idxP[] = {&i};
+        size_t idxS[] = {sizeof(i)};
+        RemoteObjectRef scene = remote_msg_on_main_thread(
+            self.remoteCall, scenes, objectAtIndexSEL, idxP, idxS, 1);
         if (!scene)
             continue;
 
         if (self.springBoardMode) {
-            RemoteObjectRef windows = [self call:scene selector:"windows"];
+            RemoteObjectRef windows = [self callOnMain:scene
+                                              selector:"windows"];
             NSUInteger windowCount =
-                windows ? (NSUInteger)[self call:windows selector:"count"] : 0;
+                windows ? (NSUInteger)[self callOnMain:windows selector:"count"]
+                        : 0;
             if (windowCount == 0 && sceneCount > 1)
                 continue;
 
             self.targetScene = scene;
             CGRect screenBounds = CGRectMake(0, 0, kWidth, kHeight);
-            RemoteObjectRef screen = [self call:scene selector:"screen"];
+            RemoteObjectRef screen = [self callOnMain:scene selector:"screen"];
             uint64_t boundsSEL = [self getSelector:"bounds"];
             if (screen && boundsSEL) {
+                remote_msg_on_main_thread(self.remoteCall, screen, boundsSEL,
+                                          NULL, NULL, 0);
                 screenBounds =
                     remote_getCGRect(self.remoteCall, screen, boundsSEL);
             }
