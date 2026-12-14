@@ -168,30 +168,26 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
     if (!win)
         return 0;
 
-    if (self.targetScene) {
-        ds_log_msg("[SB] 2b: initWithWindowScene");
-        uint64_t initSceneSEL = [self getSelector:"initWithWindowScene:"];
-        if (initSceneSEL) {
+    ds_log_msg("[SB] 2b: initWithFrame");
+    uint64_t initFrameSEL = [self getSelector:"initWithFrame:"];
+    if (initFrameSEL) {
+        CGRect frame = CGRectMake(0, 0, self.portraitWidth > 0 ? self.portraitWidth : kWidth,
+                                  self.portraitHeight > 0 ? self.portraitHeight : kHeight);
+        const void *p[] = {&frame};
+        size_t s[] = {sizeof(frame)};
+        win = remote_msg_on_main_thread(self.remoteCall, win, initFrameSEL,
+                                        p, s, 1);
+    } else {
+        win = 0;
+    }
+    if (win && self.targetScene) {
+        ds_log_msg("[SB] 2b2: setWindowScene");
+        uint64_t setSceneSEL = [self getSelector:"setWindowScene:"];
+        if (setSceneSEL) {
             RemoteObjectRef scene = self.targetScene;
             const void *p[] = {&scene};
             size_t s[] = {sizeof(scene)};
-            win = remote_msg_on_main_thread(self.remoteCall, win, initSceneSEL,
-                                            p, s, 1);
-        } else {
-            win = 0;
-        }
-    } else {
-        uint64_t initFrameSEL = [self getSelector:"initWithFrame:"];
-        if (initFrameSEL) {
-            CGRect frame = CGRectMake(center.x - bounds.size.width * 0.5,
-                                      center.y - bounds.size.height * 0.5,
-                                      bounds.size.width, bounds.size.height);
-            const void *p[] = {&frame};
-            size_t s[] = {sizeof(frame)};
-            win = remote_msg_on_main_thread(self.remoteCall, win, initFrameSEL,
-                                            p, s, 1);
-        } else {
-            win = 0;
+            remote_msg_on_main_thread(self.remoteCall, win, setSceneSEL, p, s, 1);
         }
     }
     if (!win)

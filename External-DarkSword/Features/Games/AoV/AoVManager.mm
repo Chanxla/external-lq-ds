@@ -70,6 +70,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, assign) NSTimeInterval nextBattlePollTime;
 @property(nonatomic, assign) NSTimeInterval nextHackMapApplyTime;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *hackMapMarkers;
+@property(nonatomic, assign) NSTimeInterval nextOverlayRetryTime;
+@property(nonatomic, assign) NSInteger overlayRetryCount;
 @property(nonatomic, strong, nullable) RemoteWebViewOverlay *remoteWebViewOverlay;
 
 - (void)notifyCameraHeightChangedWithRemoteCall:(RemoteCall *)remoteCall
@@ -126,6 +128,8 @@ static constexpr int kMaxHackMapWorldActors = 128;
         _cameraWorkGeneration = 0;
         _nextBattlePollTime = 0.0;
         _nextHackMapApplyTime = 0.0;
+        _nextOverlayRetryTime = 0.0;
+        _overlayRetryCount = 0;
         _hackMapMarkers = [NSMutableSet set];
 
         [self registerNotification];
@@ -176,7 +180,11 @@ static constexpr int kMaxHackMapWorldActors = 128;
                       (void)[ws start];
                   } else if (!self.remoteWebViewOverlay.isOverlayReady) {
                       RemoteCall *overlayCall = self.overlayRemoteCall;
-                      if (overlayCall && !overlayCall.isKernelOnly) {
+                      NSTimeInterval now =
+                          [NSDate timeIntervalSinceReferenceDate];
+                      if (overlayCall && !overlayCall.isKernelOnly &&
+                          self.overlayRetryCount < 5 &&
+                          now >= self.nextOverlayRetryTime) {
                           if (!self.remoteWebViewOverlay) {
                               self.remoteWebViewOverlay =
                                   [[RemoteWebViewOverlay alloc]
@@ -187,11 +195,13 @@ static constexpr int kMaxHackMapWorldActors = 128;
                               LOG(@"[AoV] SpringBoard full-screen overlay ready.");
                               ds_log_msg("[SB] SpringBoard overlay ready");
                           } else {
+                              self.overlayRetryCount++;
+                              self.nextOverlayRetryTime = now + 2.0;
                               LOG(@"[AoV] SpringBoard overlay setup failed, "
                                   @"will retry.");
                               ds_log_msg("[SB] SpringBoard overlay setup failed");
                           }
-                      } else {
+                      } else if (!overlayCall || overlayCall.isKernelOnly) {
                           OverlayWebSocketServer *ws =
                               [OverlayWebSocketServer sharedServer];
                           ws.allowRemoteClients = NO;
