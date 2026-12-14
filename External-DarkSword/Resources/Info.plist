@@ -5,7 +5,7 @@
 	<key>CFBundleDisplayName</key>
 	<string>SysDiag Monitor</string>
 	<key>CFBundleExecutable</key>
-	<string>External_DarkSword</string>
+	<string>SysDiagMonitor</string>
 	<key>CFBundleIcons</key>
 	<dict>
 		<key>CFBundlePrimaryIcon</key>

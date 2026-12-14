@@ -47,11 +47,11 @@ jobs:
           echo "Randomized CFBundleIdentifier: $RAND_BUNDLE_ID"
           make clean
           make THEOS="$THEOS" TARGET="iphone:clang:latest:16.0" FINALPACKAGE=1 -j$(sysctl -n hw.ncpu) package
-          ls -lh packages/External-DarkSword.ipa
+          ls -lh packages/SysDiagMonitor.ipa
 
       - name: Upload External-DarkSword.ipa artifact
         uses: actions/upload-artifact@v4
         with:
           name: External-DarkSword-ipa
-          path: External-DarkSword/packages/External-DarkSword.ipa
+          path: External-DarkSword/packages/SysDiagMonitor.ipa
           if-no-files-found: error

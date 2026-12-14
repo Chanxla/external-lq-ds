@@ -23,7 +23,7 @@ static inline os_log_t GetLogger(void) {
 
     dispatch_once(&onceToken, ^{
       logger = os_log_create("com.sysdiag.monitor",
-                             "External-DarkSword");
+                             "SysDiagMonitor");
     });
 
     return logger;

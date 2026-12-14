@@ -1,5 +1,5 @@
 TARGET = iphone:clang:latest:26.0.1:16.0
-INSTALL_TARGET_PROCESSES = External-DarkSword
+INSTALL_TARGET_PROCESSES = SysDiagMonitor
 ARCHS = arm64e
 DEBUG = 0
 FINALPACKAGE = 1
@@ -8,10 +8,10 @@ _THEOS_OBJ_FILE_TAG = arm64e
 
 include $(THEOS)/makefiles/common.mk
 
-APPLICATION_NAME_REAL = External-DarkSword
-APPLICATION_NAME = External_DarkSword
+APPLICATION_NAME_REAL = SysDiagMonitor
+APPLICATION_NAME = SysDiagMonitor
 
-$(APPLICATION_NAME)_BUNDLE_NAME = External-DarkSword
+$(APPLICATION_NAME)_BUNDLE_NAME = SysDiagMonitor
 $(APPLICATION_NAME)_FILES = \
 	AppImageCatalog.swift \
 	ContentView.swift \
