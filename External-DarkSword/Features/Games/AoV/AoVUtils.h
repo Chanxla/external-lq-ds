@@ -241,9 +241,25 @@ static inline uintptr_t Singleton_LLogicCore(RemoteCall *remoteCall,
 
 static inline uintptr_t MonoSingleton_KyriosFramework(RemoteCall *remoteCall,
                                                       uint64_t base) {
-    return ReadSingletonInstanceWithFallback(remoteCall, base,
-                                             kAdrKyriosFramework,
-                                             kAdrKyriosFramework_Fallback);
+    uintptr_t expectedCls = ReadMemorySafe<uintptr_t>(
+        remoteCall, base + kKyriosFramework_TypeInfo);
+    if (!validOffsetPtr(expectedCls) ||
+        !validOffsetPtr(ReadMemorySafe<uintptr_t>(remoteCall, expectedCls))) {
+        expectedCls = 0;
+    }
+
+    uintptr_t inst = ReadSingletonFromTypeInfo(
+        remoteCall, base, kKyriosFramework_TypeInfo, nullptr, nullptr);
+    if (checkValidPointer64bits(inst))
+        return inst;
+
+    inst = ReadSingletonInstanceWithExpected(
+        remoteCall, base, kAdrKyriosFramework, expectedCls);
+    if (checkValidPointer64bits(inst))
+        return inst;
+
+    return ReadSingletonInstanceWithExpected(
+        remoteCall, base, kAdrKyriosFramework_Fallback, expectedCls);
 }
 
 static inline int ReadRemoteListCount(RemoteCall *remoteCall, uintptr_t list) {

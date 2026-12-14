@@ -422,7 +422,7 @@ final class DarkSwordManager: ObservableObject {
 
     init() {
         DarkSwordManager.activeManager = self
-        appendLog("[Build] v1.0.23")
+        appendLog("[Build] v1.0.24")
         configureOverlaySocketCallbacks()
         ds_set_log_callback { message in
             guard let message else { return }
@@ -884,9 +884,37 @@ final class DarkSwordManager: ObservableObject {
             return
         }
 
+        if remoteConnected {
+            let currentPid = remoteCall?.pid ?? 0
+            isBusy = true
+            workerQueue.async { [weak self] in
+                guard let self else { return }
+                let kaddr = process.withCString { procbyname($0) }
+                let livePid: pid_t =
+                    kaddr != 0
+                    ? pid_t(bitPattern: ds_kread32(kaddr + UInt64(off_proc_p_pid)))
+                    : 0
+                DispatchQueue.main.async {
+                    self.isBusy = false
+                    if currentPid > 0 && livePid == currentPid {
+                        self.openAoVAndConnectAfterRemoteReady(
+                            process: process,
+                            shouldConnectAfterLaunch: false
+                        )
+                    } else {
+                        self.appendLog(
+                            "Existing \(process) pid=\(currentPid) is stale (livePid=\(livePid)); reconnecting..."
+                        )
+                        self.disconnectRemoteCallThenOpenAoV(process: process)
+                    }
+                }
+            }
+            return
+        }
+
         openAoVAndConnectAfterRemoteReady(
             process: process,
-            shouldConnectAfterLaunch: !remoteConnected
+            shouldConnectAfterLaunch: true
         )
     }
 

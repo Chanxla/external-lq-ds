@@ -79,6 +79,11 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, assign) NSTimeInterval nextProbeLogTime;
 @property(nonatomic, assign) NSInteger probeLogCount;
 @property(nonatomic, assign) BOOL loggedIl2CppProbe;
+@property(nonatomic, assign) BOOL loggedMatchDiag;
+@property(nonatomic, assign) NSInteger vpFailLogCount;
+@property(nonatomic, assign) NSTimeInterval nextVpFailLogTime;
+@property(nonatomic, assign) BOOL loggedDeadTarget;
+@property(nonatomic, assign) NSTimeInterval nextTargetLivenessCheck;
 @property(nonatomic, assign) uintptr_t cachedCameraStaticFields;
 @property(nonatomic, assign) uintptr_t cachedCameraClass;
 @property(nonatomic, assign) NSTimeInterval nextCameraScanTime;
@@ -444,26 +449,36 @@ static uintptr_t TestCameraCandidateInstance(RemoteCall *remoteCall,
 }
 
 - (uintptr_t)fetchCameraSystem:(RemoteCall *)remoteCall canScan:(BOOL)canScan {
+    return [self fetchCameraSystem:remoteCall
+                           canScan:canScan
+                      bypassDirect:NO];
+}
+
+- (uintptr_t)fetchCameraSystem:(RemoteCall *)remoteCall
+                       canScan:(BOOL)canScan
+                  bypassDirect:(BOOL)bypassDirect {
     if (!remoteCall || self.unityFrameworkBase == 0)
         return 0;
 
-    if (self.cachedCameraStaticFields != 0) {
-        uintptr_t inst = ReadMemorySafe<uintptr_t>(
-            remoteCall, self.cachedCameraStaticFields);
-        if (checkValidPointer64bits(inst)) {
-            if (self.cachedCameraClass == 0 ||
-                ReadMemorySafe<uintptr_t>(remoteCall, inst) ==
-                    self.cachedCameraClass) {
-                return inst;
+    if (!bypassDirect) {
+        if (self.cachedCameraStaticFields != 0) {
+            uintptr_t inst = ReadMemorySafe<uintptr_t>(
+                remoteCall, self.cachedCameraStaticFields);
+            if (checkValidPointer64bits(inst)) {
+                if (self.cachedCameraClass == 0 ||
+                    ReadMemorySafe<uintptr_t>(remoteCall, inst) ==
+                        self.cachedCameraClass) {
+                    return inst;
+                }
             }
+            return 0;
         }
-        return 0;
-    }
 
-    uintptr_t direct =
-        MonoSingleton_CameraSystem(remoteCall, self.unityFrameworkBase);
-    if (checkValidPointer64bits(direct))
-        return direct;
+        uintptr_t direct =
+            MonoSingleton_CameraSystem(remoteCall, self.unityFrameworkBase);
+        if (checkValidPointer64bits(direct))
+            return direct;
+    }
 
     if (!canScan)
         return 0;
@@ -642,10 +657,20 @@ static uintptr_t TestCameraCandidateInstance(RemoteCall *remoteCall,
         self.cachedCameraClass = 0;
         self.cameraScanAttempts = 0;
         self.loggedIl2CppProbe = NO;
+        self.loggedMatchDiag = NO;
+        self.vpFailLogCount = 0;
+        self.nextVpFailLogTime = 0.0;
+        self.loggedDeadTarget = NO;
+        self.nextTargetLivenessCheck = 0.0;
         self.hadActorManagerLastFrame = NO;
+        self.probeLogCount = 0;
+        self.nextProbeLogTime = 0.0;
+        self.loggedBattleActive = NO;
         self.loggedNativeCamOff = NO;
         self.loggedFirstDraw = NO;
         self.nextFrameDiagTime = 0.0;
+        self.actorManager = 0;
+        self.cameraSystem = 0;
         self.entitySnapshots = @[];
         self.viewProjectionData = [NSData data];
         self.hasValidFrame = NO;
@@ -994,21 +1019,121 @@ static uintptr_t TestCameraCandidateInstance(RemoteCall *remoteCall,
     }
 }
 
+- (void)logMatchCameraDiag:(RemoteCall *)remoteCall
+              actorManager:(uintptr_t)actorManager
+              cameraSystem:(uintptr_t)cameraSystem
+              staticCamera:(uintptr_t)staticCamera {
+    uintptr_t lgam = GetLGameActorManager(remoteCall, self.unityFrameworkBase);
+    uintptr_t btl = Singleton_CBattleSystem(remoteCall, self.unityFrameworkBase);
+    bool inBtl = validOffsetPtr(btl) &&
+                 ReadMemorySafe<uint8_t>(remoteCall,
+                                         btl + kCBattleSystem_IsInBattle) == 1;
+    uintptr_t visualHeroes =
+        checkValidPointer64bits(actorManager)
+            ? ReadMemorySafe<uintptr_t>(
+                  remoteCall, actorManager + kActorManager_HeroActors)
+            : 0;
+    int heroCnt = ReadRemoteListCount(remoteCall, visualHeroes);
+    int hostCamp = GetHostCamp(remoteCall, self.unityFrameworkBase);
+    uintptr_t cap = GetHostCaptain(remoteCall, self.unityFrameworkBase);
+    uintptr_t mobaCam = checkValidPointer64bits(cameraSystem)
+                            ? ReadMemorySafe<uintptr_t>(
+                                  remoteCall,
+                                  cameraSystem + kCameraSystem_MobaCamera)
+                            : 0;
+    uintptr_t reqs = validOffsetPtr(mobaCam)
+                         ? ReadMemorySafe<uintptr_t>(
+                               remoteCall, mobaCam + kMobaCamera_Requirements)
+                         : 0;
+    uintptr_t camObj = validOffsetPtr(reqs)
+                           ? ReadMemorySafe<uintptr_t>(
+                                 remoteCall, reqs + kMobaRequirement_Camera)
+                           : 0;
+    uintptr_t mainCam = checkValidPointer64bits(cameraSystem)
+                            ? ReadMemorySafe<uintptr_t>(
+                                  remoteCall,
+                                  cameraSystem + kCameraSystem_MainCamera)
+                            : 0;
+    uintptr_t anyCam = checkValidPointer64bits(camObj)
+                           ? camObj
+                           : (checkValidPointer64bits(mainCam) ? mainCam
+                                                              : staticCamera);
+    uintptr_t natCam = checkValidPointer64bits(anyCam)
+                           ? ReadMemorySafe<uintptr_t>(
+                                 remoteCall, anyCam + kUnityObject_CachedPtr)
+                           : 0;
+    char msg[240];
+    snprintf(msg, sizeof(msg),
+             "[AoV] matchDiag: act=0x%llx lgam=0x%llx btl=0x%llx(in=%d) "
+             "cam=0x%llx sCam=0x%llx moba=0x%llx cObj=0x%llx mainC=0x%llx "
+             "nat=0x%llx heroes=%d camp=%d cap=0x%llx",
+             (unsigned long long)actorManager, (unsigned long long)lgam,
+             (unsigned long long)btl, inBtl ? 1 : 0,
+             (unsigned long long)cameraSystem, (unsigned long long)staticCamera,
+             (unsigned long long)mobaCam, (unsigned long long)camObj,
+             (unsigned long long)mainCam, (unsigned long long)natCam, heroCnt,
+             hostCamp, (unsigned long long)cap);
+    ds_log_msg(msg);
+}
+
 - (void)updateSnapshot:(RemoteCall *)remoteCall {
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now >= self.nextTargetLivenessCheck) {
+        self.nextTargetLivenessCheck = now + 2.5;
+        uint32_t magic =
+            ReadMemorySafe<uint32_t>(remoteCall, self.unityFrameworkBase);
+        if (magic != MH_MAGIC_64) {
+            if (!self.loggedDeadTarget) {
+                self.loggedDeadTarget = YES;
+                char emsg[128];
+                snprintf(emsg, sizeof(emsg),
+                         "[AoV] kgvn pid=%d exited/restarted (magic=0x%x); "
+                         "reconnect needed.",
+                         (int)remoteCall.pid, magic);
+                ds_log_msg(emsg);
+            }
+            BOOL wasValid = NO;
+            @synchronized(self) {
+                wasValid = self.hasValidFrame;
+                self.hasValidFrame = NO;
+            }
+            if (wasValid) {
+                [self clearOverlayTargets];
+            }
+            return;
+        }
+        self.loggedDeadTarget = NO;
+    }
+
     uintptr_t actorManager =
         GetActorManager(remoteCall, self.unityFrameworkBase);
     BOOL hasActorNow = checkValidPointer64bits(actorManager);
     if (hasActorNow && !self.hadActorManagerLastFrame) {
         self.nextCameraScanTime = 0.0;
+        self.cameraScanAttempts = 0;
+        self.loggedIl2CppProbe = NO;
+        self.loggedMatchDiag = NO;
+        self.loggedBattleActive = NO;
+        self.loggedFirstDraw = NO;
+        self.vpFailLogCount = 0;
+        self.nextVpFailLogTime = 0.0;
+    } else if (!hasActorNow && self.hadActorManagerLastFrame) {
+        self.loggedMatchDiag = NO;
+        self.loggedBattleActive = NO;
+        self.loggedFirstDraw = NO;
+        self.vpFailLogCount = 0;
+        self.nextVpFailLogTime = 0.0;
+        self.probeLogCount = 0;
+        self.nextProbeLogTime = 0.0;
+        self.cameraSystem = 0;
     }
     self.hadActorManagerLastFrame = hasActorNow;
 
     uintptr_t cameraSystem = [self fetchCameraSystem:remoteCall
                                              canScan:hasActorNow];
     uintptr_t staticCamera =
-        (!checkValidPointer64bits(cameraSystem) && hasActorNow)
-            ? ReadMobaCurrentCamera(remoteCall, self.unityFrameworkBase)
-            : 0;
+        hasActorNow ? ReadMobaCurrentCamera(remoteCall, self.unityFrameworkBase)
+                    : 0;
 
     if ((!checkValidPointer64bits(cameraSystem) &&
          !checkValidPointer64bits(staticCamera)) ||
@@ -1022,31 +1147,78 @@ static uintptr_t TestCameraCandidateInstance(RemoteCall *remoteCall,
         if (wasValid) {
             [self clearOverlayTargets];
         }
-        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-        if (self.probeLogCount < 8 && now >= self.nextProbeLogTime) {
-            self.nextProbeLogTime = now + 5.0;
-            self.probeLogCount++;
-            uintptr_t battleSys =
+        if (!hasActorNow) {
+            uintptr_t btl =
                 Singleton_CBattleSystem(remoteCall, self.unityFrameworkBase);
-            uintptr_t kyrios =
-                MonoSingleton_KyriosFramework(remoteCall, self.unityFrameworkBase);
-            char msg[160];
-            snprintf(msg, sizeof(msg),
-                     "[AoV] probe: btl=0x%llx cam=0x%llx sCam=0x%llx kyr=0x%llx "
-                     "act=0x%llx",
-                     (unsigned long long)battleSys,
-                     (unsigned long long)cameraSystem,
-                     (unsigned long long)staticCamera,
-                     (unsigned long long)kyrios,
-                     (unsigned long long)actorManager);
-            ds_log_msg(msg);
+            bool inBtl = validOffsetPtr(btl) &&
+                         ReadMemorySafe<uint8_t>(
+                             remoteCall, btl + kCBattleSystem_IsInBattle) == 1;
+            uintptr_t lgam = inBtl
+                                 ? GetLGameActorManager(remoteCall,
+                                                        self.unityFrameworkBase)
+                                 : 0;
+            BOOL unexpectedLobbyMiss = (inBtl || lgam != 0);
+            if ((unexpectedLobbyMiss || self.probeLogCount < 4) &&
+                now >= self.nextProbeLogTime) {
+                self.nextProbeLogTime = now + (unexpectedLobbyMiss ? 5.0 : 15.0);
+                self.probeLogCount++;
+                uintptr_t kyrios = MonoSingleton_KyriosFramework(
+                    remoteCall, self.unityFrameworkBase);
+                uintptr_t kyrCls =
+                    checkValidPointer64bits(kyrios)
+                        ? ReadMemorySafe<uintptr_t>(remoteCall, kyrios)
+                        : 0;
+                uintptr_t expKyrCls = ReadMemorySafe<uintptr_t>(
+                    remoteCall,
+                    self.unityFrameworkBase + kKyriosFramework_TypeInfo);
+                char msg[200];
+                snprintf(msg, sizeof(msg),
+                         "[AoV] wait(lobby): btl=0x%llx(in=%d) cam=0x%llx "
+                         "kyr=0x%llx(clsOk=%d) act=0x0 lgam=0x%llx",
+                         (unsigned long long)btl, inBtl ? 1 : 0,
+                         (unsigned long long)cameraSystem,
+                         (unsigned long long)kyrios,
+                         (expKyrCls != 0 && kyrCls == expKyrCls) ? 1 : 0,
+                         (unsigned long long)lgam);
+                ds_log_msg(msg);
+            }
+        } else if (self.vpFailLogCount < 8 && now >= self.nextVpFailLogTime) {
+            self.nextVpFailLogTime = now + 5.0;
+            self.vpFailLogCount++;
+            [self logMatchCameraDiag:remoteCall
+                        actorManager:actorManager
+                        cameraSystem:cameraSystem
+                        staticCamera:staticCamera];
         }
         return;
     }
 
+    if (!self.loggedMatchDiag) {
+        self.loggedMatchDiag = YES;
+        [self logMatchCameraDiag:remoteCall
+                    actorManager:actorManager
+                    cameraSystem:cameraSystem
+                    staticCamera:staticCamera];
+    }
+
     float viewProjection[16] = {};
-    if (!BuildMobaVPMatrix(remoteCall, cameraSystem, self.unityFrameworkBase,
-                           viewProjection)) {
+    BOOL vpReady = BuildMobaVPMatrix(remoteCall, cameraSystem,
+                                     self.unityFrameworkBase, viewProjection);
+    if (!vpReady && hasActorNow && self.cameraScanAttempts < 3 &&
+        now >= self.nextCameraScanTime) {
+        self.cachedCameraStaticFields = 0;
+        self.cachedCameraClass = 0;
+        uintptr_t rescanned = [self fetchCameraSystem:remoteCall
+                                              canScan:YES
+                                         bypassDirect:YES];
+        if (checkValidPointer64bits(rescanned) &&
+            BuildMobaVPMatrix(remoteCall, rescanned, self.unityFrameworkBase,
+                              viewProjection)) {
+            cameraSystem = rescanned;
+            vpReady = YES;
+        }
+    }
+    if (!vpReady) {
         BOOL wasValid = NO;
         @synchronized(self) {
             wasValid = self.hasValidFrame;
@@ -1056,53 +1228,18 @@ static uintptr_t TestCameraCandidateInstance(RemoteCall *remoteCall,
         if (wasValid) {
             [self clearOverlayTargets];
         }
-        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-        if (self.probeLogCount < 8 && now >= self.nextProbeLogTime) {
-            self.nextProbeLogTime = now + 5.0;
-            self.probeLogCount++;
-            uintptr_t mobaCam = checkValidPointer64bits(cameraSystem)
-                                    ? ReadMemorySafe<uintptr_t>(
-                                          remoteCall,
-                                          cameraSystem + kCameraSystem_MobaCamera)
-                                    : 0;
-            uintptr_t reqs =
-                validOffsetPtr(mobaCam)
-                    ? ReadMemorySafe<uintptr_t>(
-                          remoteCall, mobaCam + kMobaCamera_Requirements)
-                    : 0;
-            uintptr_t camObj =
-                validOffsetPtr(reqs)
-                    ? ReadMemorySafe<uintptr_t>(
-                          remoteCall, reqs + kMobaRequirement_Camera)
-                    : 0;
-            uintptr_t mainCam = checkValidPointer64bits(cameraSystem)
-                                    ? ReadMemorySafe<uintptr_t>(
-                                          remoteCall,
-                                          cameraSystem + kCameraSystem_MainCamera)
-                                    : 0;
-            uintptr_t anyCam = checkValidPointer64bits(camObj)
-                                   ? camObj
-                                   : (checkValidPointer64bits(mainCam)
-                                          ? mainCam
-                                          : staticCamera);
-            uintptr_t natCam =
-                checkValidPointer64bits(anyCam)
-                    ? ReadMemorySafe<uintptr_t>(
-                          remoteCall, anyCam + kUnityObject_CachedPtr)
-                    : 0;
-            char msg[224];
-            snprintf(msg, sizeof(msg),
-                     "[AoV] probe: VP=0 cam=0x%llx moba=0x%llx cObj=0x%llx "
-                     "mainC=0x%llx sCam=0x%llx nat=0x%llx",
-                     (unsigned long long)cameraSystem,
-                     (unsigned long long)mobaCam, (unsigned long long)camObj,
-                     (unsigned long long)mainCam,
-                     (unsigned long long)staticCamera,
-                     (unsigned long long)natCam);
-            ds_log_msg(msg);
+        if (self.vpFailLogCount < 8 && now >= self.nextVpFailLogTime) {
+            self.nextVpFailLogTime = now + 5.0;
+            self.vpFailLogCount++;
+            [self logMatchCameraDiag:remoteCall
+                        actorManager:actorManager
+                        cameraSystem:cameraSystem
+                        staticCamera:staticCamera];
         }
         return;
     }
+
+    self.cameraSystem = cameraSystem;
 
     if (!self.loggedNativeCamOff && gDiscoveredNativeViewOff != UINT64_MAX &&
         gDiscoveredNativeProjOff != UINT64_MAX) {

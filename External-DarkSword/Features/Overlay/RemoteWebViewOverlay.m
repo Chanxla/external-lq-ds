@@ -1548,9 +1548,18 @@ static BOOL FrameNearlyEqual(CGRect a, CGRect b) {
         [self.nativeLastHpBgFrames removeAllObjects];
         [self.nativeLastHpFillFrames removeAllObjects];
         [self.nativeLastLabelFrames removeAllObjects];
-        self.sigSetFrame = 0;
-        self.sigSetHidden = 0;
-        self.sigSetText = 0;
+        if (self.sigSetFrame) {
+            [self callOnMain:self.sigSetFrame selector:"release"];
+            self.sigSetFrame = 0;
+        }
+        if (self.sigSetHidden) {
+            [self callOnMain:self.sigSetHidden selector:"release"];
+            self.sigSetHidden = 0;
+        }
+        if (self.sigSetText) {
+            [self callOnMain:self.sigSetText selector:"release"];
+            self.sigSetText = 0;
+        }
         self.hadVisibleNativeSlot = NO;
     }
 }
@@ -1596,43 +1605,49 @@ static BOOL FrameNearlyEqual(CGRect a, CGRect b) {
 }
 
 - (void)tickBannerIfNeeded {
-    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    if (!self.bannerHidden && self.statusBannerLabel &&
-        now >= self.bannerHideTimestamp) {
-        [self setView:self.statusBannerLabel boolValue:YES selector:"setHidden:"];
-        self.bannerHidden = YES;
-    }
+    @synchronized(self) {
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        if (!self.bannerHidden && self.statusBannerLabel &&
+            now >= self.bannerHideTimestamp) {
+            [self setView:self.statusBannerLabel
+                boolValue:YES
+                 selector:"setHidden:"];
+            self.bannerHidden = YES;
+        }
 
-    if (self.springBoardMode && self.needsLandscapeRotation && self.parentView &&
-        now >= self.nextOrientationCheckTime) {
-        self.nextOrientationCheckTime = now + 2.5;
-        uint64_t pool = [self pushRemoteAutoreleasePool];
-        @try {
-            RemoteObjectRef uiApplicationClass = [self getClass:"UIApplication"];
-            RemoteObjectRef app =
-                uiApplicationClass
-                    ? [self call:uiApplicationClass selector:"sharedApplication"]
-                    : 0;
-            if (app) {
-                NSInteger curOri = (NSInteger)[self
-                    callOnMain:app
-                      selector:"activeInterfaceOrientation"];
-                if (curOri == 0) {
-                    curOri = (NSInteger)[self callOnMain:app
-                                                selector:"statusBarOrientation"];
+        if (self.springBoardMode && self.needsLandscapeRotation &&
+            self.parentView && now >= self.nextOrientationCheckTime) {
+            self.nextOrientationCheckTime = now + 2.5;
+            uint64_t pool = [self pushRemoteAutoreleasePool];
+            @try {
+                RemoteObjectRef uiApplicationClass =
+                    [self getClass:"UIApplication"];
+                RemoteObjectRef app =
+                    uiApplicationClass
+                        ? [self call:uiApplicationClass
+                              selector:"sharedApplication"]
+                        : 0;
+                if (app) {
+                    NSInteger curOri = (NSInteger)[self
+                        callOnMain:app
+                          selector:"activeInterfaceOrientation"];
+                    if (curOri == 0) {
+                        curOri = (NSInteger)[self callOnMain:app
+                                                    selector:"statusBarOrientation"];
+                    }
+                    if ((curOri == 3 || curOri == 4) &&
+                        curOri != self.appliedContainerOri) {
+                        [self applyLandscapeTransformForOrientation:curOri];
+                        char msg[96];
+                        snprintf(msg, sizeof(msg),
+                                 "[SB] orientation updated: ori=%ld",
+                                 (long)curOri);
+                        ds_log_msg(msg);
+                    }
                 }
-                if ((curOri == 3 || curOri == 4) &&
-                    curOri != self.appliedContainerOri) {
-                    [self applyLandscapeTransformForOrientation:curOri];
-                    char msg[96];
-                    snprintf(msg, sizeof(msg),
-                             "[SB] orientation updated: ori=%ld",
-                             (long)curOri);
-                    ds_log_msg(msg);
-                }
+            } @finally {
+                [self popRemoteAutoreleasePool:pool];
             }
-        } @finally {
-            [self popRemoteAutoreleasePool:pool];
         }
     }
 }
@@ -1706,7 +1721,7 @@ static BOOL FrameNearlyEqual(CGRect a, CGRect b) {
         }
         if (setTextSEL) {
             uint64_t rStr =
-                remote_NSString(self.remoteCall, "ESP Ready • v1.0.23");
+                remote_NSString(self.remoteCall, "ESP Ready • v1.0.24");
             if (rStr) {
                 const void *p[] = {&rStr};
                 size_t s[] = {sizeof(rStr)};
@@ -1878,13 +1893,15 @@ static BOOL FrameNearlyEqual(CGRect a, CGRect b) {
 }
 
 - (BOOL)updateNativeSpringBoardTargets:(NSArray<NSDictionary *> *)targets {
-    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    BOOL forceImmediateClear = (targets.count == 0 && self.hadVisibleNativeSlot);
-    if (!forceImmediateClear && now < self.nextNativeUpdateTime)
-        return YES;
-    self.nextNativeUpdateTime = now + 0.06;
+    @synchronized(self) {
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        BOOL forceImmediateClear =
+            (targets.count == 0 && self.hadVisibleNativeSlot);
+        if (!forceImmediateClear && now < self.nextNativeUpdateTime)
+            return YES;
+        self.nextNativeUpdateTime = now + 0.06;
 
-    uint64_t pool = [self pushRemoteAutoreleasePool];
+        uint64_t pool = [self pushRemoteAutoreleasePool];
     @try {
         [self tickBannerIfNeeded];
 
@@ -2101,17 +2118,20 @@ static BOOL FrameNearlyEqual(CGRect a, CGRect b) {
     } @finally {
         [self popRemoteAutoreleasePool:pool];
     }
+    }
 }
 
 - (void)clearNativeSpringBoardTargets {
-    uint64_t pool = [self pushRemoteAutoreleasePool];
-    @try {
-        self.hadVisibleNativeSlot = NO;
-        for (NSUInteger i = 0; i < kMaxNativeESPSlots; i++) {
-            [self hideNativeSlot:i];
+    @synchronized(self) {
+        uint64_t pool = [self pushRemoteAutoreleasePool];
+        @try {
+            self.hadVisibleNativeSlot = NO;
+            for (NSUInteger i = 0; i < kMaxNativeESPSlots; i++) {
+                [self hideNativeSlot:i];
+            }
+        } @finally {
+            [self popRemoteAutoreleasePool:pool];
         }
-    } @finally {
-        [self popRemoteAutoreleasePool:pool];
     }
 }
 
