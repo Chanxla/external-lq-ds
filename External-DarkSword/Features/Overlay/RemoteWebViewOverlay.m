@@ -171,24 +171,11 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
     (void)center;
     (void)rotateLandscape;
 
-    const char *winClsName = "SBFTouchPassThroughWindow";
-    RemoteObjectRef uiWindowClass = [self getClass:winClsName];
-    if (!uiWindowClass) {
-        winClsName = "SBFWindow";
-        uiWindowClass = [self getClass:winClsName];
-    }
-    if (!uiWindowClass) {
-        winClsName = "UIWindow";
-        uiWindowClass = [self getClass:winClsName];
-    }
+    RemoteObjectRef uiWindowClass = [self getClass:"UIWindow"];
     if (!uiWindowClass)
         return 0;
 
-    {
-        char msg[96];
-        snprintf(msg, sizeof(msg), "[SB] 2a: new %s", winClsName);
-        ds_log_msg(msg);
-    }
+    ds_log_msg("[SB] 2a: new UIWindow");
     RemoteObjectRef win = [self callOnMain:uiWindowClass selector:"new"];
     if (!win)
         return 0;
@@ -203,8 +190,6 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
             remote_msg_on_main_thread(self.remoteCall, win, setSceneSEL, p, s, 1);
         }
     }
-
-    [self setView:win boolValue:YES selector:"_setSecure:"];
 
     uint64_t boundsSEL = [self getSelector:"bounds"];
     CGRect initFrame = CGRectMake(
@@ -344,11 +329,15 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
         self.parentView = hostView;
     }
 
+    RemoteObjectRef hiddenNow = [self callOnMain:win selector:"isHidden"];
+    RemoteObjectRef curScene = [self callOnMain:win selector:"windowScene"];
     {
-        char msg[160];
+        char msg[192];
         snprintf(msg, sizeof(msg),
-                 "[SB] 2d: win=0x%llx vcView=0x%llx host=%.0fx%.0f rot=%d ori=%ld",
-                 (unsigned long long)win, (unsigned long long)vcView,
+                 "[SB] 2d: win=0x%llx hidden=%llu scene=0x%llx vcView=0x%llx "
+                 "host=%.0fx%.0f rot=%d ori=%ld",
+                 (unsigned long long)win, (unsigned long long)hiddenNow,
+                 (unsigned long long)curScene, (unsigned long long)vcView,
                  hostBounds.size.width, hostBounds.size.height,
                  self.needsLandscapeRotation ? 1 : 0, (long)activeOri);
         ds_log_msg(msg);
@@ -409,17 +398,19 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
 
     if (self.springBoardMode) {
         RemoteObjectRef uiWindowClass = [self getClass:"UIWindow"];
-        RemoteObjectRef refWin =
+        RemoteObjectRef sbWin =
             [self callOnMain:application selector:"statusBarWindow"];
-        if (!refWin) {
-            refWin = [self callOnMain:application selector:"keyWindow"];
-        }
-        if (!refWin && uiWindowClass) {
-            refWin =
+        RemoteObjectRef keyWin =
+            [self callOnMain:application selector:"keyWindow"];
+        if (!keyWin && uiWindowClass) {
+            keyWin =
                 [self callOnMain:uiWindowClass selector:"_applicationKeyWindow"];
         }
-        self.targetScene =
-            refWin ? [self callOnMain:refWin selector:"windowScene"] : 0;
+        RemoteObjectRef sbScene =
+            sbWin ? [self callOnMain:sbWin selector:"windowScene"] : 0;
+        RemoteObjectRef keyScene =
+            keyWin ? [self callOnMain:keyWin selector:"windowScene"] : 0;
+        self.targetScene = keyScene ?: sbScene;
 
         CGRect screenBounds = CGRectMake(0, 0, kWidth, kHeight);
         RemoteObjectRef uiScreenClass = [self getClass:"UIScreen"];
@@ -434,11 +425,12 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
         }
 
         {
-            char msg[160];
+            char msg[192];
             snprintf(msg, sizeof(msg),
-                     "[SB] 1b: refWin=0x%llx scene=0x%llx scr=%.0fx%.0f",
-                     refWin, self.targetScene, screenBounds.size.width,
-                     screenBounds.size.height);
+                     "[SB] 1b: sbWin=0x%llx(0x%llx) keyWin=0x%llx(0x%llx) scr=%.0fx%.0f",
+                     (unsigned long long)sbWin, (unsigned long long)sbScene,
+                     (unsigned long long)keyWin, (unsigned long long)keyScene,
+                     screenBounds.size.width, screenBounds.size.height);
             ds_log_msg(msg);
         }
 
@@ -462,50 +454,15 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
                                         interactive:NO
                                              hidden:NO
                                     rotateLandscape:self.needsLandscapeRotation];
-        if (!self.window && refWin) {
-            ds_log_msg("[SB] 2d: fallback attach to refWin");
-            self.window = refWin;
-            if (self.needsLandscapeRotation) {
-                RemoteObjectRef container =
-                    [self createRemoteUIViewWithFrame:fullBounds];
-                if (container) {
-                    [self makeWebViewTransparent:container];
-                    [self setView:container boolValue:NO selector:"setHidden:"];
-                    uint64_t setCenterSEL = [self getSelector:"setCenter:"];
-                    if (setCenterSEL) {
-                        const void *p[] = {&fullCenter};
-                        size_t s[] = {sizeof(fullCenter)};
-                        remote_msg_on_main_thread(self.remoteCall, container,
-                                                  setCenterSEL, p, s, 1);
-                    }
-                    uint64_t setTransformSEL =
-                        [self getSelector:"setTransform:"];
-                    if (setTransformSEL) {
-                        CGAffineTransform t =
-                            CGAffineTransformMakeRotation(M_PI_2);
-                        const void *p[] = {&t};
-                        size_t s[] = {sizeof(t)};
-                        remote_msg_on_main_thread(self.remoteCall, container,
-                                                  setTransformSEL, p, s, 1);
-                    }
-                    uint64_t addSubSEL = [self getSelector:"addSubview:"];
-                    if (addSubSEL) {
-                        const void *p[] = {&container};
-                        size_t s[] = {sizeof(container)};
-                        remote_msg_on_main_thread(self.remoteCall, refWin,
-                                                  addSubSEL, p, s, 1);
-                    }
-                    self.parentView = container;
-                }
-            }
-        }
         if (self.window) {
             char msg[128];
             snprintf(msg, sizeof(msg), "[SB] 2e: window=0x%llx parent=0x%llx",
-                     self.window, self.parentView);
+                     (unsigned long long)self.window,
+                     (unsigned long long)self.parentView);
             ds_log_msg(msg);
             return YES;
         }
+        ds_log_msg("[SB] 2e fail: window=0");
         return NO;
     }
 
@@ -1499,7 +1456,7 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
         }
         if (setTextSEL) {
             uint64_t rStr =
-                remote_NSString(self.remoteCall, "ESP Ready • v1.0.16");
+                remote_NSString(self.remoteCall, "ESP Ready • v1.0.17");
             if (rStr) {
                 const void *p[] = {&rStr};
                 size_t s[] = {sizeof(rStr)};

@@ -14,7 +14,7 @@ enum AppLanguage: Equatable {
 
 enum AppStrings {
     static let appTitle = "External DarkSword"
-    static let developerCredit = "v1.0.16 • SysDiagMonitor"
+    static let developerCredit = "v1.0.17 • SysDiagMonitor"
     static let bundleIdentifier = "Bundle ID"
     static let ios = "iOS"
     static let kernelBase = "Kernel base"

@@ -168,10 +168,12 @@ static constexpr int kMaxHackMapWorldActors = 128;
                   if (self.unityFrameworkBase != 0) {
                       LOG(@"[AoV] UnityFramework base: 0x%llx",
                           self.unityFrameworkBase);
-                      char msg[96];
+                      uint32_t magic = ReadMemorySafe<uint32_t>(
+                          self.remoteCall, self.unityFrameworkBase);
+                      char msg[112];
                       snprintf(msg, sizeof(msg),
-                               "[AoV] UnityFramework base=0x%llx",
-                               self.unityFrameworkBase);
+                               "[AoV] UnityFramework base=0x%llx magic=0x%x",
+                               self.unityFrameworkBase, magic);
                       ds_log_msg(msg);
                   }
               }
@@ -629,6 +631,26 @@ static constexpr int kMaxHackMapWorldActors = 128;
                      (unsigned long long)kyrios,
                      (unsigned long long)actorManager);
             ds_log_msg(msg);
+            if (cameraSystem == 0) {
+                uintptr_t mi = ReadMemorySafe<uintptr_t>(
+                    remoteCall, self.unityFrameworkBase + kCameraSystem);
+                uintptr_t cls =
+                    validOffsetPtr(mi)
+                        ? ReadMemorySafe<uintptr_t>(remoteCall,
+                                                    mi + kMethodInfo_Klass)
+                        : 0;
+                uintptr_t sf =
+                    validOffsetPtr(cls)
+                        ? ReadMemorySafe<uintptr_t>(
+                              remoteCall, cls + kIl2CppClass_StaticFields)
+                        : 0;
+                char cmsg[144];
+                snprintf(cmsg, sizeof(cmsg),
+                         "[AoV] camChain: mi=0x%llx cls=0x%llx sf=0x%llx",
+                         (unsigned long long)mi, (unsigned long long)cls,
+                         (unsigned long long)sf);
+                ds_log_msg(cmsg);
+            }
         }
         return;
     }
