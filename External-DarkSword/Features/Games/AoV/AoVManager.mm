@@ -130,6 +130,7 @@ static constexpr int kMaxHackMapWorldActors = 128;
         _showsHealth = YES;
         _showsName = YES;
         _showsDistance = YES;
+        _espFlip180 = NO;
         _isRunning = NO;
         _entitySnapshots = @[];
         _viewProjectionData = [NSData data];
@@ -205,6 +206,8 @@ static constexpr int kMaxHackMapWorldActors = 128;
                                       initWithRemoteCall:overlayCall
                                          springBoardMode:YES];
                           }
+                          self.remoteWebViewOverlay.manualFlip180 =
+                              self.espFlip180;
                           if ([self.remoteWebViewOverlay setupBaseOverlay]) {
                               LOG(@"[AoV] SpringBoard full-screen overlay ready.");
                               ds_log_msg("[SB] SpringBoard overlay ready");
@@ -354,7 +357,7 @@ static bool ReadUnityDataRange(RemoteCall *remoteCall, uint64_t base,
     uint64_t alignedEnd = (endAddr + kPageSize - 1ULL) & ~(kPageSize - 1ULL);
 
     for (uint64_t page = alignedStart; page < alignedEnd; page += kPageSize) {
-        if (seenVals.size() > 32000)
+        if (seenVals.size() > 1500)
             break;
         if (![remoteCall remoteRead:page to:pageBuf.data() size:kPageSize])
             continue;
@@ -483,6 +486,10 @@ static bool ReadUnityDataRange(RemoteCall *remoteCall, uint64_t base,
 }
 
 - (uintptr_t)fetchCameraSystem:(RemoteCall *)remoteCall {
+    return [self fetchCameraSystem:remoteCall canScan:NO];
+}
+
+- (uintptr_t)fetchCameraSystem:(RemoteCall *)remoteCall canScan:(BOOL)canScan {
     if (!remoteCall || self.unityFrameworkBase == 0)
         return 0;
 
@@ -504,8 +511,11 @@ static bool ReadUnityDataRange(RemoteCall *remoteCall, uint64_t base,
     if (checkValidPointer64bits(direct))
         return direct;
 
+    if (!canScan)
+        return 0;
+
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (self.cameraScanAttempts >= 8 || now < self.nextCameraScanTime)
+    if (self.cameraScanAttempts >= 6 || now < self.nextCameraScanTime)
         return 0;
 
     self.nextCameraScanTime = now + 3.0;
@@ -521,9 +531,12 @@ static bool ReadUnityDataRange(RemoteCall *remoteCall, uint64_t base,
             Singleton_CBattleSystem(remoteCall, self.unityFrameworkBase);
         uintptr_t kyr =
             MonoSingleton_KyriosFramework(remoteCall, self.unityFrameworkBase);
-        char btlName[28] = "?";
-        char kyrName[28] = "?";
-        char parName[28] = "?";
+        uintptr_t act =
+            GetActorManager(remoteCall, self.unityFrameworkBase);
+        char btlName[28] = "-";
+        char kyrName[28] = "-";
+        char actName[28] = "-";
+        char parName[28] = "-";
         if (checkValidPointer64bits(btl)) {
             uintptr_t bCls = ReadMemorySafe<uintptr_t>(remoteCall, btl);
             uintptr_t bNamePtr =
@@ -549,47 +562,69 @@ static bool ReadUnityDataRange(RemoteCall *remoteCall, uint64_t base,
                     : 0;
             ReadRemoteCString(remoteCall, pNamePtr, parName, sizeof(parName));
         }
-        char msg[220];
+        if (checkValidPointer64bits(act)) {
+            uintptr_t aCls = ReadMemorySafe<uintptr_t>(remoteCall, act);
+            uintptr_t aNamePtr =
+                checkValidPointer64bits(aCls)
+                    ? ReadMemorySafe<uintptr_t>(remoteCall, aCls + 0x10)
+                    : 0;
+            ReadRemoteCString(remoteCall, aNamePtr, actName, sizeof(actName));
+        }
+        char msg[240];
         snprintf(msg, sizeof(msg),
-                 "[AoV] il2cpp: btl='%s' kyr='%s' par='%s' data=0x%llx..0x%llx",
-                 btlName, kyrName, parName, (unsigned long long)dataStart,
-                 (unsigned long long)dataEnd);
+                 "[AoV] live: btl=0x%llx('%s') kyr=0x%llx('%s'/'%s') act=0x%llx('%s')",
+                 (unsigned long long)btl, btlName,
+                 (unsigned long long)kyr, kyrName, parName,
+                 (unsigned long long)act, actName);
         ds_log_msg(msg);
+
+        uint64_t mi160 = ReadMemorySafe<uint64_t>(
+            remoteCall, self.unityFrameworkBase + 0xD10C160ULL);
+        uint64_t mi168 = ReadMemorySafe<uint64_t>(
+            remoteCall, self.unityFrameworkBase + 0xD10C168ULL);
+        uint64_t mi170 = ReadMemorySafe<uint64_t>(
+            remoteCall, self.unityFrameworkBase + 0xD10C170ULL);
+        uint64_t mi178 = ReadMemorySafe<uint64_t>(
+            remoteCall, self.unityFrameworkBase + 0xD10C178ULL);
+        uint64_t mi220 = ReadMemorySafe<uint64_t>(
+            remoteCall, self.unityFrameworkBase + 0xD10C220ULL);
+        char mmsg[192];
+        snprintf(mmsg, sizeof(mmsg),
+                 "[AoV] camMI: 160=0x%llx 168=0x%llx 170=0x%llx 178=0x%llx 220=0x%llx",
+                 (unsigned long long)mi160, (unsigned long long)mi168,
+                 (unsigned long long)mi170, (unsigned long long)mi178,
+                 (unsigned long long)mi220);
+        ds_log_msg(mmsg);
     }
 
-    uint64_t band1Start = self.unityFrameworkBase + 0xD0CC000ULL;
-    uint64_t band1End = self.unityFrameworkBase + 0xD14C000ULL;
-    uint64_t band2Start = self.unityFrameworkBase + 0xCF80000ULL;
-    uint64_t band2End = self.unityFrameworkBase + 0xD240000ULL;
+    uint64_t band1Start = self.unityFrameworkBase + 0xD108000ULL;
+    uint64_t band1End = self.unityFrameworkBase + 0xD114000ULL;
+    uint64_t band2Start = self.unityFrameworkBase + 0xD100000ULL;
+    uint64_t band2End = self.unityFrameworkBase + 0xD120000ULL;
     if (hasData) {
-        if (band1End <= dataStart || band1Start >= dataEnd) {
-            band2Start = dataStart;
-            band2End = std::min(dataEnd, dataStart + 0x600000ULL);
-            band1Start = band2Start;
-            band1End = std::min(band2End, band2Start + 0x80000ULL);
-        } else {
-            band1Start = std::max(band1Start, dataStart);
-            band1End = std::min(band1End, dataEnd);
-            band2Start = std::max(band2Start, dataStart);
-            band2End = std::min(band2End, dataEnd);
-        }
+        band1Start = std::max(band1Start, dataStart);
+        band1End = std::min(band1End, dataEnd);
+        band2Start = std::max(band2Start, dataStart);
+        band2End = std::min(band2End, dataEnd);
     }
 
     std::unordered_set<uint64_t> seenVals;
     std::unordered_set<uint64_t> seenClss;
-    uintptr_t found = [self scanRangeForCameraSystem:remoteCall
-                                               start:band1Start
-                                                 end:band1End
-                                          seenValues:seenVals
-                                         seenClasses:seenClss];
-    if (found != 0)
-        return found;
-
-    found = [self scanRangeForCameraSystem:remoteCall
-                                     start:band2Start
-                                       end:band2End
-                                seenValues:seenVals
-                               seenClasses:seenClss];
+    uintptr_t found = 0;
+    if (band1End > band1Start) {
+        found = [self scanRangeForCameraSystem:remoteCall
+                                         start:band1Start
+                                           end:band1End
+                                    seenValues:seenVals
+                                   seenClasses:seenClss];
+    }
+    if (found == 0 && band2End > band2Start) {
+        found = [self scanRangeForCameraSystem:remoteCall
+                                         start:band2Start
+                                           end:band2End
+                                    seenValues:seenVals
+                                   seenClasses:seenClss];
+    }
     if (found == 0) {
         char smsg[144];
         snprintf(smsg, sizeof(smsg),
@@ -632,6 +667,11 @@ static bool ReadUnityDataRange(RemoteCall *remoteCall, uint64_t base,
         self.viewProjectionData = [NSData data];
         self.hasValidFrame = NO;
     }
+}
+
+- (void)setEspFlip180:(BOOL)espFlip180 {
+    _espFlip180 = espFlip180;
+    [self.remoteWebViewOverlay updateManualFlip180:espFlip180];
 }
 
 - (void)clearOverlayTargets {
@@ -678,7 +718,8 @@ static bool ReadUnityDataRange(RemoteCall *remoteCall, uint64_t base,
         }
     }
 
-    uintptr_t cameraSystem = [self fetchCameraSystem:remoteCall];
+    uintptr_t cameraSystem = [self fetchCameraSystem:remoteCall
+                                             canScan:hasActorNow];
 
     if (!checkValidPointer64bits(cameraSystem)) {
         self.cameraSystem = 0;
@@ -980,7 +1021,8 @@ static bool ReadUnityDataRange(RemoteCall *remoteCall, uint64_t base,
     }
     self.hadActorManagerLastFrame = hasActorNow;
 
-    uintptr_t cameraSystem = [self fetchCameraSystem:remoteCall];
+    uintptr_t cameraSystem = [self fetchCameraSystem:remoteCall
+                                             canScan:hasActorNow];
 
     if (!checkValidPointer64bits(cameraSystem) || !hasActorNow) {
         BOOL wasValid = NO;

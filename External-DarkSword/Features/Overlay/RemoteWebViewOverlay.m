@@ -119,6 +119,7 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
         _bannerHidden = YES;
         _appliedContainerOri = 0;
         _nextOrientationCheckTime = 0;
+        _manualFlip180 = NO;
     }
     return self;
 }
@@ -163,6 +164,36 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
         return 0;
     return remote_msg_on_main_thread(self.remoteCall, receiver, sel, NULL,
                                      NULL, 0);
+}
+
+- (CGFloat)resolvedLandscapeAngleForOrientation:(NSInteger)ori {
+    CGFloat baseAngle = (ori == 4) ? -M_PI_2 : M_PI_2;
+    return self.manualFlip180 ? (baseAngle + M_PI) : baseAngle;
+}
+
+- (void)applyLandscapeTransformForOrientation:(NSInteger)ori {
+    if (!self.springBoardMode || !self.needsLandscapeRotation || !self.parentView)
+        return;
+    uint64_t setTransformSEL = [self getSelector:"setTransform:"];
+    if (!setTransformSEL)
+        return;
+    CGFloat angle = [self resolvedLandscapeAngleForOrientation:ori];
+    CGAffineTransform t = CGAffineTransformMakeRotation(angle);
+    const void *p[] = {&t};
+    size_t s[] = {sizeof(t)};
+    remote_msg_on_main_thread(self.remoteCall, self.parentView, setTransformSEL,
+                              p, s, 1);
+    self.appliedContainerOri = ori;
+}
+
+- (void)updateManualFlip180:(BOOL)flip180 {
+    if (self.manualFlip180 == flip180)
+        return;
+    self.manualFlip180 = flip180;
+    if (self.isOverlayReady && self.springBoardMode &&
+        self.needsLandscapeRotation && self.parentView) {
+        [self applyLandscapeTransformForOrientation:self.appliedContainerOri];
+    }
 }
 
 - (RemoteObjectRef)createSpringBoardWindowWithBounds:(CGRect)bounds
@@ -289,7 +320,7 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
         CGRect landBounds = CGRectMake(0, 0, longSide, shortSide);
         CGPoint hostCenter = CGPointMake(hostBounds.size.width * 0.5,
                                          hostBounds.size.height * 0.5);
-        CGFloat angle = (activeOri == 3) ? M_PI_2 : -M_PI_2;
+        CGFloat angle = [self resolvedLandscapeAngleForOrientation:activeOri];
         self.appliedContainerOri = activeOri;
         RemoteObjectRef container = [self createRemoteUIViewWithFrame:CGRectZero];
         if (container) {
@@ -1414,21 +1445,12 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
             }
             if ((curOri == 3 || curOri == 4) &&
                 curOri != self.appliedContainerOri) {
-                uint64_t setTransformSEL = [self getSelector:"setTransform:"];
-                if (setTransformSEL) {
-                    CGFloat angle = (curOri == 3) ? M_PI_2 : -M_PI_2;
-                    CGAffineTransform t = CGAffineTransformMakeRotation(angle);
-                    const void *p[] = {&t};
-                    size_t s[] = {sizeof(t)};
-                    remote_msg_on_main_thread(self.remoteCall, self.parentView,
-                                              setTransformSEL, p, s, 1);
-                    self.appliedContainerOri = curOri;
-                    char msg[96];
-                    snprintf(msg, sizeof(msg),
-                             "[SB] orientation updated: ori=%ld",
-                             (long)curOri);
-                    ds_log_msg(msg);
-                }
+                [self applyLandscapeTransformForOrientation:curOri];
+                char msg[96];
+                snprintf(msg, sizeof(msg),
+                         "[SB] orientation updated: ori=%ld",
+                         (long)curOri);
+                ds_log_msg(msg);
             }
         }
     }
@@ -1499,7 +1521,7 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
         }
         if (setTextSEL) {
             uint64_t rStr =
-                remote_NSString(self.remoteCall, "ESP Ready • v1.0.18");
+                remote_NSString(self.remoteCall, "ESP Ready • v1.0.19");
             if (rStr) {
                 const void *p[] = {&rStr};
                 size_t s[] = {sizeof(rStr)};
@@ -1514,7 +1536,7 @@ static CGFloat OverlayClamp(CGFloat value, CGFloat lower, CGFloat upper) {
         remote_msg_on_main_thread(self.remoteCall, espTarget, addSubviewSEL, bp,
                                   bs, 1);
         self.statusBannerLabel = banner;
-        self.bannerHideTimestamp = CFAbsoluteTimeGetCurrent() + 25.0;
+        self.bannerHideTimestamp = CFAbsoluteTimeGetCurrent() + 30.0;
         self.bannerHidden = NO;
     }
 

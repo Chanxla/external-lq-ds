@@ -74,6 +74,16 @@ struct GameListScreen: View {
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(palette.primaryText)
                     }
+
+                    Toggle(isOn: $manager.aovESPFlip180) {
+                        Text(AppStrings.text(
+                            language,
+                            vietnamese: "Xoay ESP 180° (khi khoá xoay màn hình)",
+                            english: "Flip ESP 180° (when orientation locked)"
+                        ))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(palette.primaryText)
+                    }
                 }
                 .padding(14)
                 .background(palette.secondaryText.opacity(0.08))

@@ -26,6 +26,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, assign) BOOL showsHealth;
 @property(nonatomic, assign) BOOL showsName;
 @property(nonatomic, assign) BOOL showsDistance;
+@property(nonatomic, assign) BOOL espFlip180;
 @property(nonatomic, readonly) BOOL hasValidFrame;
 
 - (instancetype)initWithRemoteCall:(RemoteCall *)remoteCall;

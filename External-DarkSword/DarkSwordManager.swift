@@ -150,6 +150,7 @@ final class DarkSwordManager: ObservableObject {
         static let aovShowsHealth = "aov.esp.showsHealth"
         static let aovShowsName = "aov.esp.showsName"
         static let aovShowsDistance = "aov.esp.showsDistance"
+        static let aovESPFlip180 = "aov.esp.flip180"
         static let aovCameraHeight = "aov.camera.height"
         static let aovReadOnlySafeMode = "aov.safe.readOnly"
         static let aovPureExternalMode = "aov.safe.pureExternal"
@@ -166,6 +167,7 @@ final class DarkSwordManager: ObservableObject {
         static let aovShowsHealth = true
         static let aovShowsName = true
         static let aovShowsDistance = true
+        static let aovESPFlip180 = false
         static let aovCameraHeight = 1.0
         static let aovReadOnlySafeMode = true
         static let aovPureExternalMode = false
@@ -329,6 +331,18 @@ final class DarkSwordManager: ObservableObject {
             syncAoVESPOptions()
         }
     }
+    @Published var aovESPFlip180 = AppUserDefaults.bool(
+        forKey: DefaultsKey.aovESPFlip180,
+        fallbackValue: DefaultsFallback.aovESPFlip180
+    ) {
+        didSet {
+            AppUserDefaults.setBool(
+                aovESPFlip180,
+                forKey: DefaultsKey.aovESPFlip180
+            )
+            syncAoVESPOptions()
+        }
+    }
     @Published var aovReadOnlySafeMode = true {
         didSet {
             if !aovReadOnlySafeMode { aovReadOnlySafeMode = true }
@@ -408,7 +422,7 @@ final class DarkSwordManager: ObservableObject {
 
     init() {
         DarkSwordManager.activeManager = self
-        appendLog("[Build] v1.0.18")
+        appendLog("[Build] v1.0.19")
         configureOverlaySocketCallbacks()
         ds_set_log_callback { message in
             guard let message else { return }
@@ -843,6 +857,7 @@ final class DarkSwordManager: ObservableObject {
         aovManager.showsHealth = aovShowsHealth
         aovManager.showsName = aovShowsName
         aovManager.showsDistance = aovShowsDistance
+        aovManager.espFlip180 = aovESPFlip180
         aovManager.cameraHeight = -1.0
         if !aovESPEnabled {
             aovManager.clearOverlayTargets()
