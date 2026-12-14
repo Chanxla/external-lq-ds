@@ -718,8 +718,7 @@ static bool ReadUnityDataRange(RemoteCall *remoteCall, uint64_t base,
         }
     }
 
-    uintptr_t cameraSystem = [self fetchCameraSystem:remoteCall
-                                             canScan:hasActorNow];
+    uintptr_t cameraSystem = [self fetchCameraSystem:remoteCall canScan:NO];
 
     if (!checkValidPointer64bits(cameraSystem)) {
         self.cameraSystem = 0;
