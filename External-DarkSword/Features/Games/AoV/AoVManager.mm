@@ -72,6 +72,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *hackMapMarkers;
 @property(nonatomic, assign) NSTimeInterval nextOverlayRetryTime;
 @property(nonatomic, assign) NSInteger overlayRetryCount;
+@property(nonatomic, assign) BOOL loggedBattleActive;
 @property(nonatomic, strong, nullable) RemoteWebViewOverlay *remoteWebViewOverlay;
 
 - (void)notifyCameraHeightChangedWithRemoteCall:(RemoteCall *)remoteCall
@@ -207,6 +208,8 @@ static constexpr int kMaxHackMapWorldActors = 128;
                           ws.allowRemoteClients = NO;
                           (void)[ws start];
                       }
+                  } else {
+                      [self.remoteWebViewOverlay tickBannerIfNeeded];
                   }
 
                   if (self.isESPEnabled) {
@@ -569,6 +572,7 @@ static constexpr int kMaxHackMapWorldActors = 128;
         target[@"visible"] = @(entity.visible);
         target[@"onScreen"] = @(entity.onScreen);
         target[@"drawLine"] = @(self.showsLine);
+        target[@"drawBox"] = @(self.showsBox);
         target[@"drawHealth"] = @(self.showsHealth);
         target[@"drawName"] = @(self.showsName);
         target[@"drawDistance"] = @(self.showsDistance);
@@ -598,16 +602,28 @@ static constexpr int kMaxHackMapWorldActors = 128;
 
     if (!checkValidPointer64bits(cameraSystem) ||
         !checkValidPointer64bits(actorManager)) {
+        BOOL wasValid = NO;
         @synchronized(self) {
+            wasValid = self.hasValidFrame;
             self.hasValidFrame = NO;
+            self.loggedBattleActive = NO;
+        }
+        if (wasValid) {
+            [self clearOverlayTargets];
         }
         return;
     }
 
     float viewProjection[16] = {};
     if (!BuildMobaVPMatrix(remoteCall, cameraSystem, viewProjection)) {
+        BOOL wasValid = NO;
         @synchronized(self) {
+            wasValid = self.hasValidFrame;
             self.hasValidFrame = NO;
+            self.loggedBattleActive = NO;
+        }
+        if (wasValid) {
+            [self clearOverlayTargets];
         }
         return;
     }
@@ -630,6 +646,13 @@ static constexpr int kMaxHackMapWorldActors = 128;
     if (hostCamp == 0 && validOffsetPtr(hostCaptain)) {
         hostCamp =
             ReadMemorySafe<int>(remoteCall, hostCaptain + kActorLinker_Camp);
+    }
+    if (visualCount > 0 && !self.loggedBattleActive) {
+        self.loggedBattleActive = YES;
+        char msg[128];
+        snprintf(msg, sizeof(msg), "[AoV] battle active: heroes=%d camp=%d",
+                 visualCount, hostCamp);
+        ds_log_msg(msg);
     }
     Vector3 hostPosition = validOffsetPtr(hostCaptain)
                                ? ReadActorPosition(remoteCall, hostCaptain, 0)

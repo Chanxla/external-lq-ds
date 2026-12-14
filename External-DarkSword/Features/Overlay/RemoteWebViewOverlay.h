@@ -33,6 +33,7 @@ typedef uint64_t RemoteObjectRef;
 - (void)toggleOverlayMenu;
 - (void)setOverlayFloatButtonPositionX:(CGFloat)xRatio y:(CGFloat)yRatio;
 - (void)refreshOverlayLayout;
+- (void)tickBannerIfNeeded;
 
 + (BOOL)broadcastPureExternalTargets:(NSArray<NSDictionary *> *)targets;
 + (void)clearPureExternalTargets;
